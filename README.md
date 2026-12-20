@@ -1,10 +1,10 @@
-# `rivendell-forge-commissions` (Go — Slice 7)
+# `rivendell-forge-commissions` (Go — Slice 8)
 
-> **Status:** Planned *(implementation not yet started — see [Spec 007](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/specs/007-commissions-service.md) and [dev/slice-7-commissions-plan.md](dev/slice-7-commissions-plan.md))*
+> **Status:** Planned *(implementation not yet started — see [Spec 008](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/specs/008-commissions-service.md) and [dev/slice-8-commissions-plan.md](dev/slice-8-commissions-plan.md))*
 
 Patron commission intake, staff review/quoting, atomic scarce-material reservation orchestration (internal gRPC → `materials`), local smith read-model coordination (`FORGE_SMITHS`), and commission lifecycle tracking for **The Forge of Rivendell**.
 
-- **Specification:** [Spec 007](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/specs/007-commissions-service.md)
+- **Specification:** [Spec 008](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/specs/008-commissions-service.md)
 - **OpenAPI Contract:** [commissions-v1.yaml](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/openapi/commissions-v1.yaml) *(Wave 0)*
 - **Bruno Collection:** [bruno/commissions-v1](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/bruno/README.md) *(Wave 0)*
 - **Protobuf Contracts:**

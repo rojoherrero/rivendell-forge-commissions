@@ -2,7 +2,7 @@
 
 Follow the shared engineering playbook and accepted ADRs in `../rivendell-forge-docs/`:
 - Playbook: `../rivendell-forge-docs/AGENTS.md`
-- Slice Spec: `../rivendell-forge-docs/specs/007-commissions-service.md`
+- Slice Spec: `../rivendell-forge-docs/specs/008-commissions-service.md`
 - OpenAPI Contract: `../rivendell-forge-docs/openapi/commissions-v1.yaml`
 - Protobuf Contracts:
   - Emitted events: `../rivendell-forge-docs/proto/forge/commissions/v1/events.proto`

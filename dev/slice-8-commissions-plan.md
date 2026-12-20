@@ -1,7 +1,7 @@
-# Slice 7 — Implementation Plan (`rivendell-forge-commissions`, Go)
+# Slice 8 — Implementation Plan (`rivendell-forge-commissions`, Go)
 
-> **Status:** Planned *(Not Started — awaiting Wave 0 contract freeze)*  
-> **Specs & ADRs:** [Spec 007](../../rivendell-forge-docs/specs/007-commissions-service.md), [Cross-Repo Plan](../../rivendell-forge-docs/dev/slice-7-commissions-plan.md), [ADR 0005](../../rivendell-forge-docs/docs/adr/0005-service-internal-architecture.md), [ADR 0006](../../rivendell-forge-docs/docs/adr/0006-go-service-stack-and-testing.md), [ADR 0008](../../rivendell-forge-docs/docs/adr/0008-internal-grpc-boundary.md), [ADR 0011](../../rivendell-forge-docs/docs/adr/0011-config-and-secrets-vault.md), [ADR 0012](../../rivendell-forge-docs/docs/adr/0012-opentelemetry-and-distributed-observability.md).  
+> **Status:** Planned *(Not Started — awaiting Wave 0 contract freeze after Slice 7 Microfrontends)*  
+> **Specs & ADRs:** [Spec 008](../../rivendell-forge-docs/specs/008-commissions-service.md), [Cross-Repo Plan](../../rivendell-forge-docs/dev/slice-8-commissions-plan.md), [ADR 0005](../../rivendell-forge-docs/docs/adr/0005-service-internal-architecture.md), [ADR 0006](../../rivendell-forge-docs/docs/adr/0006-go-service-stack-and-testing.md), [ADR 0008](../../rivendell-forge-docs/docs/adr/0008-internal-grpc-boundary.md), [ADR 0011](../../rivendell-forge-docs/docs/adr/0011-config-and-secrets-vault.md), [ADR 0012](../../rivendell-forge-docs/docs/adr/0012-opentelemetry-and-distributed-observability.md).  
 > **Guardrails:** Zero HTTP/`pgx`/`grpc`/`nats`/Protobuf/OTel imports in `internal/domain/` or `internal/app/`. All non-test, non-generated Go files ≤ 350 LOC. Whole-repo statement coverage ≥ 80%.
 
 ---
