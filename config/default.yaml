@@ -1,0 +1,55 @@
+server:
+  port: 8084
+  read_timeout: 15s
+  write_timeout: 15s
+  idle_timeout: 60s
+  shutdown_timeout: 15s
+
+database:
+  host: localhost
+  port: 5432
+  name: rivendell_forge
+  user: commissions_user
+  sslmode: disable
+  max_connections: 10
+
+nats:
+  url: nats://localhost:4222
+  commissions_stream: FORGE_COMMISSIONS
+  smiths_stream: FORGE_SMITHS
+  materials_stream: FORGE_MATERIALS
+  dlq_stream: FORGE_DLQ
+  smiths_consumer: commissions-smiths-projection
+  materials_consumer: commissions-materials-sync
+  max_deliver: 5
+  nak_delay: 2s
+
+outbox:
+  poll_interval: 250ms
+  batch_size: 50
+  publish_timeout: 5s
+  base_backoff: 1s
+  max_backoff: 60s
+
+auth:
+  jwks_url: http://localhost:8081/.well-known/jwks.json
+  jwks_cache_ttl: 5m
+  jwks_min_refresh_interval: 15s
+  jwks_http_timeout: 5s
+  jwt_issuer: rivendell-forge-identity
+  jwt_audience: rivendell-forge
+  jwt_leeway: 30s
+
+materials_grpc:
+  address: localhost:9093
+  timeout: 5s
+
+logging:
+  level: info
+  dir: ""
+
+observability:
+  service_name: rivendell-forge-commissions
+  otlp_endpoint: ""
+  sampler: parentbased_always_on
+  sampler_arg: 1.0

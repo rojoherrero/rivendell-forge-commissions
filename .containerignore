@@ -1,0 +1,7 @@
+.git
+coverage
+dev
+*.log
+Makefile
+README.md
+AGENTS.md

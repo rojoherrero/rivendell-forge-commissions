@@ -6,4 +6,25 @@ Chronological record of completed slices, refactors, verification results, and m
 
 ## 2026-12-20 — Repository Bootstrap & Slice 7 Planning Docs
 
-- Cloned SHA-256 repository `rivendell-forge-commissions` and added initial engineering guidelines (`AGENTS.md`), architecture overview (`README.md`), `.gitignore`, and file-level implementation plan (`dev/slice-7-commissions-plan.md`) ahead of Wave 0 contract freeze.
+- Cloned SHA-256 repository `rivendell-forge-commissions` and added initial engineering guidelines (`AGENTS.md`), architecture overview (`README.md`), `.gitignore`, and file-level implementation plan (`dev/slice-8-commissions-plan.md`) ahead of Wave 0 contract freeze.
+
+---
+
+## 2026-12-24 — Slice 8.1 Complete: Commissions Service Backend, Internal gRPC, Projections & Observability
+
+### Summary of Changes
+- **Scaffolding & Codegen:** Initialized Go 1.27.5 module (`go.mod`, `Makefile`, `buf.gen.yaml`, `sqlc.yaml` with `emit_interface: true`, `.containerignore`, multi-stage static Go → `gcr.io/distroless/static-debian12:nonroot` `Containerfile` baking `config/default.yaml` to `/etc/forge/default.yaml`). Generated Protobuf/gRPC stubs (`common/v1`, `identity/v1`, `smiths/v1`, `materials/v1`, `commissions/v1`) and `sqlc` queries.
+- **Configuration & OpenTelemetry (`internal/config/`, `internal/observability/`):** Implemented layered YAML (`config/default.yaml` + `CONFIG_FILE` overlay → Layer-3 env vars → Layer-4 `DATABASE_PASSWORD_FILE` fail-fast) with secret redaction, plus OTel v1.48.0 OTLP/HTTP traces (`/v1/traces`) & `otelslog` logs (`/v1/logs`), `TraceLogHandler` JSONL `trace_id`/`span_id`, and silent no-op default mode.
+- **Hexagonal Domain & Application (`internal/domain/`, `internal/app/`):** Pure Go state machine (`submitted` → `approved` → `in_progress` → `completed`, `materials_expired` → re-approve `v2`, `cancelled`) with zero infra/OTel/protobuf imports; locked A1 (deactivated assigned smith retained with `assigned_smith_active = false`, `/start` blocked with `409 Conflict`) and A2 (`reservation_ttl_seconds` default `0` non-expiring).
+- **Adapters (`internal/adapter/`):**
+  - `auth/`: Ed25519 JWKS verifier with TTL cache, rate-limited refresh-on-`InvalidSignature`, and outbound W3C trace injection.
+  - `materialsgrpc/`: `google.golang.org/grpc` client with `otelgrpc.NewClientHandler()` (`v0.73.0`), forwarded `authorization` + `x-request-id` metadata, and gRPC status → domain error mapping (`CheckAvailability`, `ReserveMaterials`, `ConsumeReservation`, `ReleaseReservation`).
+  - `postgres/`: Embedded `goose` migration `00001_init_commissions.sql`, `sqlc` repositories (`commissions`, `smith_projections`, `processed_events`, `outbox_events`), `UnitOfWork`, and `FOR UPDATE SKIP LOCKED` outbox relay with `PRODUCER` spans.
+  - `nats/`: Split SRP codecs (`codec_encode.go`, `codec_decode.go`), `FORGE_COMMISSIONS` publisher with W3C headers, durable `DeliverAll` pull consumers for `FORGE_SMITHS` and `FORGE_MATERIALS` (`CONSUMER` `child-of` spans + `FORGE_DLQ` routing).
+  - `http/`: Modular stdlib `net/http` handlers (`handlers_read.go`, `handlers_write.go`, `dto.go`, `middleware.go`, `tracing.go`) + `cmd/commissions/{main,healthcheck,daily_log}.go`.
+
+### Verification & Metrics
+- **Quality & SOLID:** `make vet` clean; `make test` (`-race`) all green; **`make coverage`: 80.1%** whole-repo statements (excluding `sqlcgen/` and `internal/gen/`); every hand-written file (production and test) **≤ 273 LOC** (max production file: `commission_lifecycle.go` 267 LOC; max test file: `handler_test.go` 273 LOC); zero forbidden infra/OTel imports in `internal/domain/` or `internal/app/`.
+- **Integration (`make test-integration`):** Passed in `1.171s` Vault-free & LGTM-free against ephemeral `infra/compose.test.yml` (`postgres-test:5433`, `nats-test:4223`, in-process gRPC `MaterialsService`) covering migrations, `FORGE_SMITHS` hydration, `Approve v1 → Expired → Re-approve v2 → Start → Complete`, `Cancel → Release`, `FORGE_COMMISSIONS` outbox, and `FORGE_DLQ`.
+- **Container Image (`make build-image`):** `26.4 MB` rootless distroless OCI image.
+- **Full-Stack Live E2E & Observability:** Verified live against `http://localhost:8080` and Grafana LGTM (`:3000`): 7-span unified Tempo waterfalls spanning `rivendell-forge-gateway` → `rivendell-forge-commissions` (HTTP + `otelgrpc`) → `rivendell-forge-materials` (Swift `:9093` `GRPCTracingInterceptor` + outbox) → NATS JetStream → `commissions` consumer; correlated Loki OTLP logs & JSONL `trace_id`/`span_id`; zero `/healthz`/`/readyz` spans; `0400` `secrets_commissions` isolation; clean default no-op mode.
