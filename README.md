@@ -1,14 +1,14 @@
-# `rivendell-forge-commissions` (Go — Slice 8)
+# `rivendell-forge-commissions` (Go — Slice 8.1)
 
-> **Status:** Planned *(implementation not yet started — see [Spec 008](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/specs/008-commissions-service.md) and [dev/slice-8-commissions-plan.md](dev/slice-8-commissions-plan.md))*
+![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white) ![Coverage](https://img.shields.io/badge/coverage-80.1%25-brightgreen) ![Interface](https://img.shields.io/badge/interface-REST%20%C2%B7%20gRPC%20%C2%B7%20NATS%20%C2%B7%20OTel-6E56CF) ![License](https://img.shields.io/badge/license-MIT-blue)
 
 Patron commission intake, staff review/quoting, atomic scarce-material reservation orchestration (internal gRPC → `materials`), local smith read-model coordination (`FORGE_SMITHS`), and commission lifecycle tracking for **The Forge of Rivendell**.
 
 - **Specification:** [Spec 008](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/specs/008-commissions-service.md)
-- **OpenAPI Contract:** [commissions-v1.yaml](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/openapi/commissions-v1.yaml) *(Wave 0)*
-- **Bruno Collection:** [bruno/commissions-v1](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/bruno/README.md) *(Wave 0)*
+- **OpenAPI Contract:** [commissions-v1.yaml](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/openapi/commissions-v1.yaml)
+- **Bruno Collection:** [bruno/commissions-v1](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/bruno/README.md)
 - **Protobuf Contracts:**
-  - Emitted: [forge/commissions/v1/events.proto](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/proto/forge/commissions/v1/events.proto) *(Wave 0)*
+  - Emitted: [forge/commissions/v1/events.proto](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/proto/forge/commissions/v1/events.proto)
   - gRPC Client: [forge/materials/v1/service.proto](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/proto/forge/materials/v1/service.proto)
   - Consumed: [forge/smiths/v1/events.proto](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/proto/forge/smiths/v1/events.proto), [forge/materials/v1/events.proto](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/proto/forge/materials/v1/events.proto)
 - **Architecture:** Pragmatic Hexagonal Architecture + `UnitOfWork` ([ADR 0005](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/docs/adr/0005-service-internal-architecture.md), [ADR 0006](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/docs/adr/0006-go-service-stack-and-testing.md), [ADR 0008](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/docs/adr/0008-internal-grpc-boundary.md), [ADR 0011](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/docs/adr/0011-config-and-secrets-vault.md), [ADR 0012](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/docs/adr/0012-opentelemetry-and-distributed-observability.md))
@@ -34,7 +34,7 @@ flowchart LR
     Sync --> UoW
 ```
 
-## Planned Local Development Commands *(Once Implemented)*
+## Local Development Commands
 
 1. Start shared infra (OpenBao, Postgres, NATS, Identity, Smiths, Materials) from `rivendell-forge-docs/infra/`:
    ```bash
