@@ -17,7 +17,7 @@ Patron commission intake, staff review/quoting, atomic scarce-material reservati
 
 ```mermaid
 flowchart LR
-    GW["Caddy Gateway (:8080)<br/>/v1/commissions*"] -->|"REST/JSON + Bearer JWT + traceparent"| HTTP["HTTP Adapter (net/http + OTel + slog :8084)"]
+    GW["Rust Edge Gateway (:8080)<br/>/v1/commissions*"] -->|"REST/JSON + Bearer JWT + traceparent"| HTTP["HTTP Adapter (net/http + OTel + slog :8084)"]
     HTTP -. "Verify JWT (cached Ed25519 JWKS)" .-> ID["identity (:8081)"]
     HTTP --> App["App: CommissionService & Lifecycle"]
     App --> Domain["Domain Core (State Machine, Invariants, Events)"]
