@@ -2,8 +2,10 @@ package domain
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -65,6 +67,9 @@ func NormalizeMaterialRequirements(items []MaterialRequirement) ([]MaterialRequi
 		if _, exists := totals[item.MaterialID]; !exists {
 			order = append(order, item.MaterialID)
 		}
+		if totals[item.MaterialID] > math.MaxInt64-item.Quantity {
+			return nil, fmt.Errorf("%w: material quantity overflow", ErrValidation)
+		}
 		totals[item.MaterialID] += item.Quantity
 	}
 	out := make([]MaterialRequirement, 0, len(order))
@@ -84,11 +89,11 @@ func NewCommission(
 	now time.Time,
 ) (Commission, error) {
 	title = strings.TrimSpace(title)
-	if title == "" || len(title) > 200 {
+	if title == "" || utf8.RuneCountInString(title) > 200 {
 		return Commission{}, fmt.Errorf("%w: title must be between 1 and 200 characters", ErrValidation)
 	}
 	description = strings.TrimSpace(description)
-	if len(description) > 2000 {
+	if utf8.RuneCountInString(description) > 2000 {
 		return Commission{}, fmt.Errorf("%w: description exceeds 2000 characters", ErrValidation)
 	}
 	if patronID == uuid.Nil {

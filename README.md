@@ -1,6 +1,6 @@
 # `rivendell-forge-commissions` (Go — Slice 8.1)
 
-![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white) ![Coverage](https://img.shields.io/badge/coverage-80.1%25-brightgreen) ![Interface](https://img.shields.io/badge/interface-REST%20%C2%B7%20gRPC%20%C2%B7%20NATS%20%C2%B7%20OTel-6E56CF) ![License](https://img.shields.io/badge/license-MIT-blue)
+![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white) ![Coverage](https://img.shields.io/badge/coverage-87.0%25-brightgreen) ![Interface](https://img.shields.io/badge/interface-REST%20%C2%B7%20gRPC%20%C2%B7%20NATS%20%C2%B7%20OTel-6E56CF) ![License](https://img.shields.io/badge/license-MIT-blue)
 
 Patron commission intake, staff review/quoting, atomic scarce-material reservation orchestration (internal gRPC → `materials`), local smith read-model coordination (`FORGE_SMITHS`), and commission lifecycle tracking for **The Forge of Rivendell**.
 

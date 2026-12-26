@@ -37,6 +37,10 @@ WHERE identity_id = $1;
 -- name: GetSmithProjectionByID :one
 SELECT * FROM smith_projections WHERE identity_id = $1;
 
+-- name: ListSmithProjectionsByIDs :many
+SELECT * FROM smith_projections
+WHERE identity_id = ANY($1::uuid[]);
+
 -- name: ListSmithProjections :many
 SELECT * FROM smith_projections
 WHERE (sqlc.narg('active')::boolean IS NULL OR active = sqlc.narg('active'))

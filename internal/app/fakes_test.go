@@ -14,11 +14,18 @@ type fixedClock struct{ t time.Time }
 func (c fixedClock) Now() time.Time { return c.t }
 
 type fakeRepos struct {
-	commissions map[uuid.UUID]domain.Commission
-	smiths      map[uuid.UUID]domain.SmithProjection
-	processed   map[uuid.UUID]bool
-	outbox      []any
-	failUpdate  bool
+	commissions           map[uuid.UUID]domain.Commission
+	smiths                map[uuid.UUID]domain.SmithProjection
+	processed             map[uuid.UUID]bool
+	outbox                []domain.DomainEvent
+	failUpdate            bool
+	failOutbox            bool
+	onGetByIDForUpdate    func(c domain.Commission) domain.Commission
+	getByIDForUpdateCalls int
+	getByResForUpdCalls   int
+	smithGetByIDCalls     int
+	smithGetByIDsCalls    int
+	withinTxCalls         int
 }
 
 func newFakeRepos() *fakeRepos {
@@ -42,6 +49,18 @@ func (f *fakeRepos) GetByID(_ context.Context, id uuid.UUID) (domain.Commission,
 	return c, nil
 }
 
+func (f *fakeRepos) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (domain.Commission, error) {
+	f.getByIDForUpdateCalls++
+	c, err := f.GetByID(ctx, id)
+	if err != nil {
+		return domain.Commission{}, err
+	}
+	if f.onGetByIDForUpdate != nil {
+		c = f.onGetByIDForUpdate(c)
+	}
+	return c, nil
+}
+
 func (f *fakeRepos) GetByReservationID(_ context.Context, resID uuid.UUID) (domain.Commission, error) {
 	for _, c := range f.commissions {
 		if c.ReservationID != nil && *c.ReservationID == resID {
@@ -49,6 +68,11 @@ func (f *fakeRepos) GetByReservationID(_ context.Context, resID uuid.UUID) (doma
 		}
 	}
 	return domain.Commission{}, domain.ErrNotFound
+}
+
+func (f *fakeRepos) GetByReservationIDForUpdate(ctx context.Context, resID uuid.UUID) (domain.Commission, error) {
+	f.getByResForUpdCalls++
+	return f.GetByReservationID(ctx, resID)
 }
 
 func (f *fakeRepos) List(_ context.Context, filter domain.CommissionFilter) ([]domain.Commission, int, error) {
@@ -109,11 +133,23 @@ func (f *fakeRepos) MarkDeactivated(_ context.Context, id uuid.UUID, at time.Tim
 }
 
 func (f *fakeRepos) GetByIDSmith(id uuid.UUID) (domain.SmithProjection, error) {
+	f.smithGetByIDCalls++
 	sp, ok := f.smiths[id]
 	if !ok {
 		return domain.SmithProjection{}, domain.ErrNotFound
 	}
 	return sp, nil
+}
+
+func (f *fakeRepos) GetByIDsSmith(ids []uuid.UUID) (map[uuid.UUID]domain.SmithProjection, error) {
+	f.smithGetByIDsCalls++
+	out := make(map[uuid.UUID]domain.SmithProjection, len(ids))
+	for _, id := range ids {
+		if sp, ok := f.smiths[id]; ok {
+			out[id] = sp
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeRepos) ListSmiths(_ domain.SmithProjectionFilter) ([]domain.SmithProjection, error) {
@@ -141,6 +177,9 @@ func (a fakeSmithAdapter) MarkDeactivated(ctx context.Context, id uuid.UUID, at 
 func (a fakeSmithAdapter) GetByID(_ context.Context, id uuid.UUID) (domain.SmithProjection, error) {
 	return a.r.GetByIDSmith(id)
 }
+func (a fakeSmithAdapter) GetByIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.SmithProjection, error) {
+	return a.r.GetByIDsSmith(ids)
+}
 func (a fakeSmithAdapter) List(_ context.Context, f domain.SmithProjectionFilter) ([]domain.SmithProjection, error) {
 	return a.r.ListSmiths(f)
 }
@@ -153,12 +192,16 @@ func (f *fakeRepos) MarkProcessed(_ context.Context, eventID uuid.UUID, _ string
 	return true, nil
 }
 
-func (f *fakeRepos) Enqueue(_ context.Context, ev any) error {
+func (f *fakeRepos) Enqueue(_ context.Context, ev domain.DomainEvent) error {
+	if f.failOutbox {
+		return errors.New("outbox enqueue failed")
+	}
 	f.outbox = append(f.outbox, ev)
 	return nil
 }
 
 func (f *fakeRepos) WithinTx(ctx context.Context, fn func(context.Context, TxRepositories) error) error {
+	f.withinTxCalls++
 	return fn(ctx, TxRepositories{
 		Commissions:     f,
 		Smiths:          fakeSmithAdapter{r: f},
@@ -168,13 +211,16 @@ func (f *fakeRepos) WithinTx(ctx context.Context, fn func(context.Context, TxRep
 }
 
 type fakeMaterialsClient struct {
-	reserveKeys []string
-	consumedIDs []uuid.UUID
-	releasedIDs []uuid.UUID
-	reserveErr  error
-	checkResp   MaterialsAvailabilityResult
-	checkCalled int
-	releaseErr  error
+	reserveKeys       []string
+	consumedIDs       []uuid.UUID
+	releasedIDs       []uuid.UUID
+	reserveErr        error
+	consumeErr        error
+	checkResp         MaterialsAvailabilityResult
+	checkCalled       int
+	releaseErr        error
+	lastReleaseCtxErr error
+	onReserve         func()
 }
 
 func (m *fakeMaterialsClient) CheckAvailability(_ context.Context, _ []domain.MaterialRequirement) (MaterialsAvailabilityResult, error) {
@@ -183,6 +229,9 @@ func (m *fakeMaterialsClient) CheckAvailability(_ context.Context, _ []domain.Ma
 }
 
 func (m *fakeMaterialsClient) ReserveMaterials(_ context.Context, key string, _ uuid.UUID, _ []domain.MaterialRequirement, _ int64, _ string) (ReserveMaterialsResult, error) {
+	if m.onReserve != nil {
+		m.onReserve()
+	}
 	if m.reserveErr != nil {
 		return ReserveMaterialsResult{}, m.reserveErr
 	}
@@ -195,11 +244,15 @@ func (m *fakeMaterialsClient) ReserveMaterials(_ context.Context, key string, _ 
 }
 
 func (m *fakeMaterialsClient) ConsumeReservation(_ context.Context, id uuid.UUID, _ string) error {
+	if m.consumeErr != nil {
+		return m.consumeErr
+	}
 	m.consumedIDs = append(m.consumedIDs, id)
 	return nil
 }
 
-func (m *fakeMaterialsClient) ReleaseReservation(_ context.Context, id uuid.UUID, _ string) error {
+func (m *fakeMaterialsClient) ReleaseReservation(ctx context.Context, id uuid.UUID, _ string) error {
+	m.lastReleaseCtxErr = ctx.Err()
 	m.releasedIDs = append(m.releasedIDs, id)
 	return m.releaseErr
 }

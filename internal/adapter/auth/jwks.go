@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -57,10 +58,12 @@ type JWKSVerifier struct {
 	client *http.Client
 	now    func() time.Time
 
+	refreshMu   sync.Mutex
 	mu          sync.RWMutex
 	keys        map[string]ed25519.PublicKey
 	fetchedAt   time.Time
 	lastRefresh time.Time
+	keysVersion uint64
 }
 
 func NewJWKSVerifier(cfg JWKSVerifierConfig) *JWKSVerifier {
@@ -87,7 +90,7 @@ func (v *JWKSVerifier) VerifyAccessToken(ctx context.Context, rawToken string) (
 		return app.Actor{}, fmt.Errorf("%w: missing bearer token", domain.ErrUnauthorized)
 	}
 
-	actor, err := v.parseWithCurrentKeys(ctx, rawToken)
+	actor, seenVersion, err := v.parseWithCurrentKeys(ctx, rawToken)
 	if err == nil {
 		return actor, nil
 	}
@@ -96,10 +99,10 @@ func (v *JWKSVerifier) VerifyAccessToken(ctx context.Context, rawToken string) (
 	}
 
 	// Rate-limited forced refresh to handle identity key rotation under same/new kid.
-	if refreshErr := v.refreshKeys(ctx, true); refreshErr != nil {
+	if refreshErr := v.refreshKeys(ctx, true, seenVersion); refreshErr != nil {
 		return app.Actor{}, fmt.Errorf("%w: %v", domain.ErrUnauthorized, err)
 	}
-	actor, err = v.parseWithCurrentKeys(ctx, rawToken)
+	actor, _, err = v.parseWithCurrentKeys(ctx, rawToken)
 	if err != nil {
 		return app.Actor{}, fmt.Errorf("%w: %v", domain.ErrUnauthorized, err)
 	}
@@ -108,11 +111,12 @@ func (v *JWKSVerifier) VerifyAccessToken(ctx context.Context, rawToken string) (
 
 var errKeyNotFound = errors.New("signing key not found")
 
-func (v *JWKSVerifier) parseWithCurrentKeys(ctx context.Context, rawToken string) (app.Actor, error) {
+func (v *JWKSVerifier) parseWithCurrentKeys(ctx context.Context, rawToken string) (app.Actor, uint64, error) {
 	if err := v.ensureFreshKeys(ctx); err != nil {
-		return app.Actor{}, err
+		return app.Actor{}, 0, err
 	}
 
+	var seenVersion uint64
 	claims := &accessClaims{}
 	parser := jwt.NewParser(
 		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
@@ -124,19 +128,20 @@ func (v *JWKSVerifier) parseWithCurrentKeys(ctx context.Context, rawToken string
 
 	token, err := parser.ParseWithClaims(rawToken, claims, func(tok *jwt.Token) (any, error) {
 		kid, _ := tok.Header["kid"].(string)
-		key, ok := v.lookupKey(kid)
+		key, ver, ok := v.lookupKeyWithVersion(kid)
+		seenVersion = ver
 		if !ok {
 			return nil, errKeyNotFound
 		}
 		return key, nil
 	})
 	if err != nil || !token.Valid {
-		return app.Actor{}, err
+		return app.Actor{}, seenVersion, err
 	}
 
 	userID, err := uuid.Parse(claims.Subject)
 	if err != nil {
-		return app.Actor{}, fmt.Errorf("invalid subject uuid: %w", err)
+		return app.Actor{}, seenVersion, fmt.Errorf("invalid subject uuid: %w", err)
 	}
 	roles := make([]domain.Role, 0, len(claims.Roles))
 	for _, r := range claims.Roles {
@@ -146,7 +151,7 @@ func (v *JWKSVerifier) parseWithCurrentKeys(ctx context.Context, rawToken string
 		UserID: userID,
 		Email:  claims.Email,
 		Roles:  roles,
-	}, nil
+	}, seenVersion, nil
 }
 
 func (v *JWKSVerifier) ensureFreshKeys(ctx context.Context) error {
@@ -156,29 +161,48 @@ func (v *JWKSVerifier) ensureFreshKeys(ctx context.Context) error {
 	if fresh {
 		return nil
 	}
-	return v.refreshKeys(ctx, false)
+	return v.refreshKeys(ctx, false, 0)
 }
 
 func (v *JWKSVerifier) lookupKey(kid string) (ed25519.PublicKey, bool) {
+	k, _, ok := v.lookupKeyWithVersion(kid)
+	return k, ok
+}
+
+func (v *JWKSVerifier) lookupKeyWithVersion(kid string) (ed25519.PublicKey, uint64, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	if kid != "" {
 		k, ok := v.keys[kid]
-		return k, ok
+		return k, v.keysVersion, ok
 	}
 	if len(v.keys) == 1 {
 		for _, k := range v.keys {
-			return k, true
+			return k, v.keysVersion, true
 		}
 	}
-	return nil, false
+	return nil, v.keysVersion, false
 }
 
-func (v *JWKSVerifier) refreshKeys(ctx context.Context, force bool) error {
+func (v *JWKSVerifier) refreshKeys(ctx context.Context, force bool, seenVersion uint64) error {
+	v.refreshMu.Lock()
+	defer v.refreshMu.Unlock()
+
 	v.mu.Lock()
-	if force && !v.lastRefresh.IsZero() && v.now().Sub(v.lastRefresh) < v.cfg.MinRefreshInterval {
-		v.mu.Unlock()
-		return errors.New("jwks refresh throttled")
+	if !force {
+		if len(v.keys) > 0 && v.now().Sub(v.fetchedAt) < v.cfg.CacheTTL {
+			v.mu.Unlock()
+			return nil
+		}
+	} else {
+		if v.keysVersion > seenVersion {
+			v.mu.Unlock()
+			return nil
+		}
+		if !v.lastRefresh.IsZero() && v.now().Sub(v.lastRefresh) < v.cfg.MinRefreshInterval {
+			v.mu.Unlock()
+			return errors.New("jwks refresh throttled")
+		}
 	}
 	v.lastRefresh = v.now()
 	v.mu.Unlock()
@@ -216,7 +240,7 @@ func (v *JWKSVerifier) refreshKeys(ctx context.Context, force bool) error {
 	}
 
 	var doc jwksDocument
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return fmt.Errorf("decode jwks: %w", err)
@@ -240,6 +264,7 @@ func (v *JWKSVerifier) refreshKeys(ctx context.Context, force bool) error {
 	v.mu.Lock()
 	v.keys = next
 	v.fetchedAt = v.now()
+	v.keysVersion++
 	v.mu.Unlock()
 	return nil
 }

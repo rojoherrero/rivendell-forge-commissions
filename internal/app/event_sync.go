@@ -89,7 +89,7 @@ func (s *EventSyncService) HandleMaterialsReleased(ctx context.Context, subject 
 			return nil
 		}
 
-		c, err := repos.Commissions.GetByReservationID(txCtx, ev.ReservationID)
+		c, err := repos.Commissions.GetByReservationIDForUpdate(txCtx, ev.ReservationID)
 		if err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
 				return nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/domain"
@@ -21,7 +22,7 @@ func (s *CommissionService) AssignSmith(ctx context.Context, actor Actor, id, sm
 	now := s.clock.Now()
 	var updated domain.Commission
 	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
+		c, err := repos.Commissions.GetByIDForUpdate(txCtx, id)
 		if err != nil {
 			return err
 		}
@@ -55,45 +56,44 @@ func (s *CommissionService) AssignSmith(ctx context.Context, actor Actor, id, sm
 }
 
 func (s *CommissionService) StartCommission(ctx context.Context, actor Actor, id uuid.UUID) (domain.Commission, error) {
-	var current domain.Commission
-	if err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
-		if err != nil {
-			return err
-		}
-		if !canWorkCommission(actor, c) {
-			return fmt.Errorf("%w: only the assigned smith, master_smith, or steward can start forging", domain.ErrForbidden)
-		}
-		if !c.CanStart() {
-			return fmt.Errorf("%w: commission in status %q cannot be started", domain.ErrInvalidTransition, c.Status)
-		}
-		if c.AssignedSmithID == nil {
-			return fmt.Errorf("%w: commission must have an assigned smith before starting", domain.ErrConflict)
-		}
-		if _, err := validateActiveSmith(txCtx, repos.Smiths, *c.AssignedSmithID); err != nil {
-			return err
-		}
-		current = c
-		return nil
-	}); err != nil {
+	current, err := s.commissions.GetByID(ctx, id)
+	if err != nil {
+		return domain.Commission{}, err
+	}
+	if !canWorkCommission(actor, current) {
+		return domain.Commission{}, fmt.Errorf("%w: only the assigned smith, master_smith, or steward can start forging", domain.ErrForbidden)
+	}
+	if !current.CanStart() {
+		return domain.Commission{}, fmt.Errorf("%w: commission in status %q cannot be started", domain.ErrInvalidTransition, current.Status)
+	}
+	if current.AssignedSmithID == nil {
+		return domain.Commission{}, fmt.Errorf("%w: commission must have an assigned smith before starting", domain.ErrConflict)
+	}
+	if _, err := validateActiveSmith(ctx, s.smiths, *current.AssignedSmithID); err != nil {
 		return domain.Commission{}, err
 	}
 
+	var consumedReservationID *uuid.UUID
 	if current.ReservationStatus == domain.ReservationReserved && current.ReservationID != nil {
 		if err := s.materials.ConsumeReservation(ctx, *current.ReservationID, fmt.Sprintf("Start forging commission %s", current.Title)); err != nil {
 			return domain.Commission{}, err
 		}
+		rid := *current.ReservationID
+		consumedReservationID = &rid
 	}
 
 	now := s.clock.Now()
 	var updated domain.Commission
-	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
+	err = s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
+		c, err := repos.Commissions.GetByIDForUpdate(txCtx, id)
 		if err != nil {
 			return err
 		}
 		if !c.CanStart() {
 			return fmt.Errorf("%w: commission status changed concurrently to %q", domain.ErrConflict, c.Status)
+		}
+		if c.AssignedSmithID == nil {
+			return fmt.Errorf("%w: commission must have an assigned smith before starting", domain.ErrConflict)
 		}
 		c.Status = domain.StatusInProgress
 		c.StartedAt = &now
@@ -118,19 +118,26 @@ func (s *CommissionService) StartCommission(ctx context.Context, actor Actor, id
 		updated = c
 		return nil
 	})
+	if err != nil && consumedReservationID != nil {
+		s.logger.ErrorContext(ctx, "db commit failed after material reservation consumption; manual reconciliation required",
+			"commission_id", id,
+			"reservation_id", *consumedReservationID,
+			"err", err,
+		)
+	}
 	return updated, err
 }
 
 func (s *CommissionService) CompleteCommission(ctx context.Context, actor Actor, id uuid.UUID, notes string) (domain.Commission, error) {
 	notes = strings.TrimSpace(notes)
-	if len(notes) > 2000 {
+	if utf8.RuneCountInString(notes) > 2000 {
 		return domain.Commission{}, fmt.Errorf("%w: completion_notes exceeds 2000 characters", domain.ErrValidation)
 	}
 
 	now := s.clock.Now()
 	var updated domain.Commission
 	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
+		c, err := repos.Commissions.GetByIDForUpdate(txCtx, id)
 		if err != nil {
 			return err
 		}
@@ -171,30 +178,24 @@ func (s *CommissionService) CompleteCommission(ctx context.Context, actor Actor,
 
 func (s *CommissionService) CancelCommission(ctx context.Context, actor Actor, id uuid.UUID, reason string) (domain.Commission, error) {
 	reason = strings.TrimSpace(reason)
-	if len(reason) > 500 {
+	if utf8.RuneCountInString(reason) > 500 {
 		return domain.Commission{}, fmt.Errorf("%w: reason exceeds 500 characters", domain.ErrValidation)
 	}
 
-	var current domain.Commission
-	if err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
-		if err != nil {
-			return err
-		}
-		if !c.CanCancel() {
-			return fmt.Errorf("%w: commission in terminal status %q cannot be cancelled", domain.ErrInvalidTransition, c.Status)
-		}
-		if !actor.IsManager() {
-			if c.PatronID != actor.UserID || c.Status != domain.StatusSubmitted {
-				return fmt.Errorf("%w: patrons may only cancel their own submitted commissions", domain.ErrForbidden)
-			}
-		}
-		current = c
-		return nil
-	}); err != nil {
+	current, err := s.commissions.GetByID(ctx, id)
+	if err != nil {
 		return domain.Commission{}, err
 	}
+	if !current.CanCancel() {
+		return domain.Commission{}, fmt.Errorf("%w: commission in terminal status %q cannot be cancelled", domain.ErrInvalidTransition, current.Status)
+	}
+	if !actor.IsManager() {
+		if current.PatronID != actor.UserID || current.Status != domain.StatusSubmitted {
+			return domain.Commission{}, fmt.Errorf("%w: patrons may only cancel their own submitted commissions", domain.ErrForbidden)
+		}
+	}
 
+	var releasedReservationID *uuid.UUID
 	if current.ReservationStatus == domain.ReservationReserved && current.ReservationID != nil {
 		releaseReason := reason
 		if releaseReason == "" {
@@ -203,17 +204,22 @@ func (s *CommissionService) CancelCommission(ctx context.Context, actor Actor, i
 		if err := s.materials.ReleaseReservation(ctx, *current.ReservationID, releaseReason); err != nil {
 			return domain.Commission{}, err
 		}
+		rid := *current.ReservationID
+		releasedReservationID = &rid
 	}
 
 	now := s.clock.Now()
 	var updated domain.Commission
-	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
+	err = s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
+		c, err := repos.Commissions.GetByIDForUpdate(txCtx, id)
 		if err != nil {
 			return err
 		}
 		if !c.CanCancel() {
 			return fmt.Errorf("%w: commission status changed concurrently to %q", domain.ErrConflict, c.Status)
+		}
+		if !actor.IsManager() && (c.PatronID != actor.UserID || c.Status != domain.StatusSubmitted) {
+			return fmt.Errorf("%w: patrons may only cancel their own submitted commissions", domain.ErrForbidden)
 		}
 		prevStatus := c.Status
 		c.Status = domain.StatusCancelled
@@ -242,6 +248,13 @@ func (s *CommissionService) CancelCommission(ctx context.Context, actor Actor, i
 		updated = c
 		return nil
 	})
+	if err != nil && releasedReservationID != nil {
+		s.logger.ErrorContext(ctx, "db commit failed after material reservation release; manual reconciliation required",
+			"commission_id", id,
+			"reservation_id", *releasedReservationID,
+			"err", err,
+		)
+	}
 	return updated, err
 }
 

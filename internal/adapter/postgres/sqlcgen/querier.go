@@ -14,15 +14,19 @@ type Querier interface {
 	CountCommissions(ctx context.Context, arg CountCommissionsParams) (int64, error)
 	DeleteCommissionMaterials(ctx context.Context, commissionID uuid.UUID) error
 	GetCommissionByID(ctx context.Context, id uuid.UUID) (Commission, error)
+	GetCommissionByIDForUpdate(ctx context.Context, id uuid.UUID) (Commission, error)
 	GetCommissionByReservationID(ctx context.Context, reservationID *uuid.UUID) (Commission, error)
+	GetCommissionByReservationIDForUpdate(ctx context.Context, reservationID *uuid.UUID) (Commission, error)
 	GetSmithProjectionByID(ctx context.Context, identityID uuid.UUID) (SmithProjection, error)
 	InsertCommission(ctx context.Context, arg InsertCommissionParams) error
 	InsertCommissionMaterial(ctx context.Context, arg InsertCommissionMaterialParams) error
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
 	InsertProcessedEvent(ctx context.Context, arg InsertProcessedEventParams) (int64, error)
 	ListCommissionMaterials(ctx context.Context, commissionID uuid.UUID) ([]CommissionMaterial, error)
+	ListCommissionMaterialsByCommissionIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]CommissionMaterial, error)
 	ListCommissions(ctx context.Context, arg ListCommissionsParams) ([]Commission, error)
 	ListSmithProjections(ctx context.Context, arg ListSmithProjectionsParams) ([]SmithProjection, error)
+	ListSmithProjectionsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SmithProjection, error)
 	LockPendingOutboxEvents(ctx context.Context, limit int32) ([]LockPendingOutboxEventsRow, error)
 	MarkOutboxEventPublished(ctx context.Context, id int64) error
 	MarkSmithDeactivated(ctx context.Context, arg MarkSmithDeactivatedParams) error

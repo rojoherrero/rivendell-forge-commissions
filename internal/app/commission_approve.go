@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/domain"
@@ -28,27 +29,20 @@ func (s *CommissionService) ApproveCommission(ctx context.Context, actor Actor, 
 		return domain.Commission{}, fmt.Errorf("%w: quoted_amount must be >= 0", domain.ErrValidation)
 	}
 
-	var current domain.Commission
-	var assignedSmith *domain.SmithProjection
-	if err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
-		if err != nil {
-			return err
-		}
-		if !c.CanApprove() {
-			return fmt.Errorf("%w: commission in status %q cannot be approved", domain.ErrInvalidTransition, c.Status)
-		}
-		if in.AssignedSmithID != nil && *in.AssignedSmithID != uuid.Nil {
-			sp, err := validateActiveSmith(txCtx, repos.Smiths, *in.AssignedSmithID)
-			if err != nil {
-				return err
-			}
-			assignedSmith = &sp
-		}
-		current = c
-		return nil
-	}); err != nil {
+	current, err := s.commissions.GetByID(ctx, id)
+	if err != nil {
 		return domain.Commission{}, err
+	}
+	if !current.CanApprove() {
+		return domain.Commission{}, fmt.Errorf("%w: commission in status %q cannot be approved", domain.ErrInvalidTransition, current.Status)
+	}
+	var assignedSmith *domain.SmithProjection
+	if in.AssignedSmithID != nil && *in.AssignedSmithID != uuid.Nil {
+		sp, err := validateActiveSmith(ctx, s.smiths, *in.AssignedSmithID)
+		if err != nil {
+			return domain.Commission{}, err
+		}
+		assignedSmith = &sp
 	}
 
 	materials := current.RequiredMaterials
@@ -83,8 +77,8 @@ func (s *CommissionService) ApproveCommission(ctx context.Context, actor Actor, 
 
 	now := s.clock.Now()
 	var updated domain.Commission
-	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
+	err = s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
+		c, err := repos.Commissions.GetByIDForUpdate(txCtx, id)
 		if err != nil {
 			return err
 		}
@@ -162,8 +156,10 @@ func (s *CommissionService) ApproveCommission(ctx context.Context, actor Actor, 
 	})
 	if err != nil {
 		if reserved != nil && !reserved.AlreadyExisted {
-			if relErr := s.materials.ReleaseReservation(ctx, reserved.ReservationID, "compensating release after db failure"); relErr != nil {
-				s.logger.WarnContext(ctx, "compensating material reservation release failed", "reservation_id", reserved.ReservationID, "err", relErr)
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if relErr := s.materials.ReleaseReservation(relCtx, reserved.ReservationID, "compensating release after db failure"); relErr != nil {
+				s.logger.WarnContext(relCtx, "compensating material reservation release failed", "reservation_id", reserved.ReservationID, "err", relErr)
 			}
 		}
 		return domain.Commission{}, err

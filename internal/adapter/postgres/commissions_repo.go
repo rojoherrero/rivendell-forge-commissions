@@ -9,11 +9,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/adapter/postgres/sqlcgen"
+	"github.com/rojoherrero/rivendell-forge-commissions/internal/app"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/domain"
 )
 
 type commissionRepo struct {
 	q sqlcgen.Querier
+}
+
+// NewCommissionRepo returns a read/write CommissionRepository backed by db (e.g., *pgxpool.Pool).
+func NewCommissionRepo(db sqlcgen.DBTX) app.CommissionRepository {
+	return &commissionRepo{q: sqlcgen.New(db)}
 }
 
 func (r *commissionRepo) Create(ctx context.Context, c domain.Commission) error {
@@ -114,6 +120,17 @@ func (r *commissionRepo) GetByID(ctx context.Context, id uuid.UUID) (domain.Comm
 	return r.hydrateRow(ctx, row)
 }
 
+func (r *commissionRepo) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (domain.Commission, error) {
+	row, err := r.q.GetCommissionByIDForUpdate(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Commission{}, domain.ErrNotFound
+		}
+		return domain.Commission{}, fmt.Errorf("get commission by id for update: %w", err)
+	}
+	return r.hydrateRow(ctx, row)
+}
+
 func (r *commissionRepo) GetByReservationID(ctx context.Context, reservationID uuid.UUID) (domain.Commission, error) {
 	row, err := r.q.GetCommissionByReservationID(ctx, &reservationID)
 	if err != nil {
@@ -121,6 +138,17 @@ func (r *commissionRepo) GetByReservationID(ctx context.Context, reservationID u
 			return domain.Commission{}, domain.ErrNotFound
 		}
 		return domain.Commission{}, fmt.Errorf("get commission by reservation id: %w", err)
+	}
+	return r.hydrateRow(ctx, row)
+}
+
+func (r *commissionRepo) GetByReservationIDForUpdate(ctx context.Context, reservationID uuid.UUID) (domain.Commission, error) {
+	row, err := r.q.GetCommissionByReservationIDForUpdate(ctx, &reservationID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Commission{}, domain.ErrNotFound
+		}
+		return domain.Commission{}, fmt.Errorf("get commission by reservation id for update: %w", err)
 	}
 	return r.hydrateRow(ctx, row)
 }
@@ -153,14 +181,33 @@ func (r *commissionRepo) List(ctx context.Context, filter domain.CommissionFilte
 	if err != nil {
 		return nil, 0, fmt.Errorf("list commissions: %w", err)
 	}
+	if len(rows) == 0 {
+		return []domain.Commission{}, int(total), nil
+	}
+
+	ids := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	mats, err := r.q.ListCommissionMaterialsByCommissionIDs(ctx, ids)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list commission materials batch: %w", err)
+	}
+	byCommission := make(map[uuid.UUID][]domain.MaterialRequirement, len(rows))
+	for _, m := range mats {
+		byCommission[m.CommissionID] = append(byCommission[m.CommissionID], domain.MaterialRequirement{
+			MaterialID: m.MaterialID,
+			Quantity:   m.Quantity,
+		})
+	}
 
 	items := make([]domain.Commission, 0, len(rows))
 	for _, row := range rows {
-		hydrated, err := r.hydrateRow(ctx, row)
-		if err != nil {
-			return nil, 0, err
+		reqs := byCommission[row.ID]
+		if reqs == nil {
+			reqs = []domain.MaterialRequirement{}
 		}
-		items = append(items, hydrated)
+		items = append(items, mapCommissionRow(row, reqs))
 	}
 	return items, int(total), nil
 }

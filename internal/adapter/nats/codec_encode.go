@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func EncodeEvent(event any) (postgres.EncodedEvent, error) {
+func EncodeEvent(event domain.DomainEvent) (postgres.EncodedEvent, error) {
 	switch ev := event.(type) {
 	case domain.CommissionSubmittedEvent:
 		msg := &commissionsv1.CommissionSubmitted{

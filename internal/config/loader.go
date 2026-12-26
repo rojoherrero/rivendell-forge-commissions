@@ -52,12 +52,8 @@ func LoadHealthcheckPortWithLookup(lookup LookupFunc, readFile func(string) ([]b
 	if err != nil {
 		return 0, err
 	}
-	if raw, ok := lookup("SERVER_PORT"); ok && strings.TrimSpace(raw) != "" {
-		port, err := parsePositiveInt("SERVER_PORT", raw)
-		if err != nil {
-			return 0, err
-		}
-		cfg.Server.Port = port
+	if err := applyPortEnv(&cfg.Server.Port, lookup); err != nil {
+		return 0, err
 	}
 	if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
 		return 0, fmt.Errorf("server.port must be between 1 and 65535, got %d", cfg.Server.Port)

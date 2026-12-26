@@ -121,7 +121,7 @@ func TestCommissionsPostgresNATSAndGRPCIntegration(t *testing.T) {
 	pub := natsadapter.NewPublisher(js, "FORGE_COMMISSIONS", "FORGE_DLQ")
 	relay := postgres.NewOutboxRelay(postgres.NewOutboxStore(pool), pub, postgres.OutboxRelayConfig{PollInterval: 50 * time.Millisecond}, nil)
 	uow := postgres.NewUnitOfWork(pool, natsadapter.EncodeEvent, relay.Notify)
-	svc := app.NewCommissionService(uow, matClient, app.SystemClock{}, nil)
+	svc := app.NewCommissionService(uow, postgres.NewCommissionRepo(pool), postgres.NewSmithProjectionRepo(pool), matClient, app.SystemClock{}, nil)
 	syncSvc := app.NewEventSyncService(uow, app.SystemClock{})
 
 	runCtx, stopBg := context.WithCancel(ctx)

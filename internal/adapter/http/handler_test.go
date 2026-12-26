@@ -5,14 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	stdhttp "net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/app"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/domain"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 type fakeVerifier struct {
@@ -83,8 +90,11 @@ func TestHTTPHandlersAndErrorMapping(t *testing.T) {
 		avail:  app.MaterialsAvailabilityResult{AllSufficient: true, Items: []app.MaterialsAvailabilityItem{{MaterialID: mid, RequestedQuantity: 1, AvailableQuantity: 10, Sufficient: true, Found: true}}},
 	}
 
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
 	readyErr := error(nil)
-	srv := NewServer(uc, fakeVerifier{actor: app.Actor{UserID: uuid.New(), Roles: []domain.Role{domain.RoleSteward}}}, func(context.Context) error { return readyErr }, nil)
+	srv := NewServer(uc, fakeVerifier{actor: app.Actor{UserID: uuid.New(), Roles: []domain.Role{domain.RoleSteward}}}, func(context.Context) error { return readyErr }, logger)
 	h := srv.Handler()
 
 	doReq := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
@@ -104,9 +114,19 @@ func TestHTTPHandlersAndErrorMapping(t *testing.T) {
 	if rr := doReq("GET", "/readyz", "", false); rr.Code != 200 {
 		t.Fatalf("/readyz ok: %d", rr.Code)
 	}
-	readyErr = errors.New("db down")
-	if rr := doReq("GET", "/readyz", "", false); rr.Code != 503 {
-		t.Fatalf("/readyz fail: %d", rr.Code)
+
+	// /readyz error redaction: returns generic message, logs internal error via WarnContext
+	logBuf.Reset()
+	readyErr = errors.New("postgres password auth failed")
+	rrReady := doReq("GET", "/readyz", "", false)
+	if rrReady.Code != 503 {
+		t.Fatalf("/readyz fail: %d", rrReady.Code)
+	}
+	if strings.Contains(rrReady.Body.String(), "postgres") || !strings.Contains(rrReady.Body.String(), "service dependencies not ready") {
+		t.Fatalf("expected redacted /readyz body, got %s", rrReady.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "readiness check failed") || !strings.Contains(logBuf.String(), "postgres password auth failed") {
+		t.Fatalf("expected internal warn log for /readyz failure, got %s", logBuf.String())
 	}
 	readyErr = nil
 
@@ -154,7 +174,23 @@ func TestHTTPHandlersAndErrorMapping(t *testing.T) {
 		t.Fatalf("cancel: %d", rr.Code)
 	}
 
-	// Validation & domain error status codes
+	// Trailing JSON token rejection on both required and optional decoders
+	if rr := doReq("POST", "/v1/commissions", `{"title":"Anduril","item_category":"blades"}{"extra":1}`, true); rr.Code != 400 {
+		t.Fatalf("expected 400 on trailing JSON for required body, got %d", rr.Code)
+	}
+	if rr := doReq("POST", "/v1/commissions/"+cid.String()+"/approve", `{"quoted_amount":10}{"extra":1}`, true); rr.Code != 400 {
+		t.Fatalf("expected 400 on trailing JSON for optional body, got %d", rr.Code)
+	}
+	// Direct nil-body checks for decodeOptionalJSON and decodeRequiredJSON
+	var optTarget approveCommissionRequest
+	if err := decodeOptionalJSON(&stdhttp.Request{}, &optTarget); err != nil {
+		t.Fatalf("expected nil body allowed in decodeOptionalJSON, got %v", err)
+	}
+	if err := decodeRequiredJSON(&stdhttp.Request{}, &optTarget); err == nil {
+		t.Fatal("expected error for nil body in decodeRequiredJSON")
+	}
+
+	// Validation & domain error status codes + 500 error logging
 	if rr := doReq("GET", "/v1/commissions/not-a-uuid", "", true); rr.Code != 400 {
 		t.Fatalf("expected 400 on bad uuid, got %d", rr.Code)
 	}
@@ -167,11 +203,18 @@ func TestHTTPHandlersAndErrorMapping(t *testing.T) {
 		{domain.ErrNotFound, stdhttp.StatusNotFound},
 		{domain.ErrConflict, stdhttp.StatusConflict},
 		{domain.ErrUpstreamFailure, stdhttp.StatusBadGateway},
-		{errors.New("unexpected"), stdhttp.StatusInternalServerError},
+		{errors.New("unexpected db boom"), stdhttp.StatusInternalServerError},
 	} {
+		logBuf.Reset()
 		uc.err = tc.err
-		if rr := doReq("GET", "/v1/commissions/"+cid.String(), "", true); rr.Code != tc.code {
+		rr := doReq("GET", "/v1/commissions/"+cid.String(), "", true)
+		if rr.Code != tc.code {
 			t.Fatalf("err %v: expected %d, got %d", tc.err, tc.code, rr.Code)
+		}
+		if tc.code == stdhttp.StatusInternalServerError {
+			if !strings.Contains(logBuf.String(), "internal server error") || !strings.Contains(logBuf.String(), "unexpected db boom") {
+				t.Fatalf("expected 500 error logged internally, got %s", logBuf.String())
+			}
 		}
 	}
 
@@ -269,5 +312,70 @@ func TestHTTPHandlersAndErrorMapping(t *testing.T) {
 	failAuthSrv.ServeHTTP(rrBadTok, reqBadTok)
 	if rrBadTok.Code != 401 {
 		t.Fatalf("expected 401 on verifier failure, got %d", rrBadTok.Code)
+	}
+}
+
+func TestTracingRoutePatternCardinalityAndRequestID(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	defer otel.SetTracerProvider(prev)
+
+	cid := uuid.New()
+	uc := &fakeUseCases{commission: domain.Commission{ID: cid, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}}
+	h := NewServer(uc, fakeVerifier{actor: app.Actor{UserID: uuid.New(), Roles: []domain.Role{domain.RoleSteward}}}, nil, nil).Handler()
+
+	// Health endpoint excluded
+	reqH := httptest.NewRequest("GET", "/healthz", nil)
+	h.ServeHTTP(httptest.NewRecorder(), reqH)
+	if len(sr.Ended()) != 0 {
+		t.Fatalf("expected /healthz excluded from tracing, got %d spans", len(sr.Ended()))
+	}
+
+	// Dynamic UUID route -> span name uses route pattern, not UUID!
+	req := httptest.NewRequest("GET", "/v1/commissions/"+cid.String(), nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("X-Request-Id", "req-trace-42")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+
+	ended := sr.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("expected 1 ended span, got %d", len(ended))
+	}
+	span := ended[0]
+	wantName := "GET /v1/commissions/{commission_id}"
+	if span.Name() != wantName {
+		t.Fatalf("expected span name %q, got %q", wantName, span.Name())
+	}
+	attrMap := map[attribute.Key]attribute.Value{}
+	for _, a := range span.Attributes() {
+		attrMap[a.Key] = a.Value
+	}
+	if attrMap["http.route"].AsString() != "/v1/commissions/{commission_id}" {
+		t.Fatalf("expected http.route pattern, got %q", attrMap["http.route"].AsString())
+	}
+	if attrMap["forge.request_id"].AsString() != "req-trace-42" {
+		t.Fatalf("expected forge.request_id=req-trace-42, got %q", attrMap["forge.request_id"].AsString())
+	}
+
+	// 500 sets span status to Error
+	uc.err = errors.New("boom")
+	req500 := httptest.NewRequest("GET", "/v1/commissions/"+cid.String(), nil)
+	req500.Header.Set("Authorization", "Bearer tok")
+	h.ServeHTTP(httptest.NewRecorder(), req500)
+	ended = sr.Ended()
+	if len(ended) != 2 || ended[1].Status().Code != codes.Error {
+		t.Fatalf("expected error status on 500 span, got %+v", ended[len(ended)-1].Status())
+	}
+
+	// routeFromPattern fallback when pattern has no space
+	if got := routeFromPattern("/v1/commissions"); got != "/v1/commissions" {
+		t.Fatalf("unexpected routeFromPattern without method: %q", got)
 	}
 }

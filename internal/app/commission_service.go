@@ -14,13 +14,22 @@ const producerName = "rivendell-forge-commissions"
 
 // CommissionService orchestrates commission queries, intake, and lifecycle transitions.
 type CommissionService struct {
-	uow       UnitOfWork
-	materials MaterialsClient
-	clock     Clock
-	logger    *slog.Logger
+	uow         UnitOfWork
+	commissions CommissionRepository
+	smiths      SmithProjectionRepository
+	materials   MaterialsClient
+	clock       Clock
+	logger      *slog.Logger
 }
 
-func NewCommissionService(uow UnitOfWork, materials MaterialsClient, clock Clock, logger *slog.Logger) *CommissionService {
+func NewCommissionService(
+	uow UnitOfWork,
+	commissions CommissionRepository,
+	smiths SmithProjectionRepository,
+	materials MaterialsClient,
+	clock Clock,
+	logger *slog.Logger,
+) *CommissionService {
 	if clock == nil {
 		clock = SystemClock{}
 	}
@@ -28,10 +37,12 @@ func NewCommissionService(uow UnitOfWork, materials MaterialsClient, clock Clock
 		logger = slog.Default()
 	}
 	return &CommissionService{
-		uow:       uow,
-		materials: materials,
-		clock:     clock,
-		logger:    logger,
+		uow:         uow,
+		commissions: commissions,
+		smiths:      smiths,
+		materials:   materials,
+		clock:       clock,
+		logger:      logger,
 	}
 }
 
@@ -91,22 +102,17 @@ func (s *CommissionService) SubmitCommission(ctx context.Context, actor Actor, i
 }
 
 func (s *CommissionService) GetCommission(ctx context.Context, actor Actor, id uuid.UUID) (domain.Commission, error) {
-	var out domain.Commission
-	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
-		if err != nil {
-			return err
-		}
-		if !actor.IsStaff() && c.PatronID != actor.UserID {
-			return fmt.Errorf("%w: patrons can only view their own commissions", domain.ErrForbidden)
-		}
-		if err := attachAssignedSmith(txCtx, repos.Smiths, &c); err != nil {
-			return err
-		}
-		out = c
-		return nil
-	})
-	return out, err
+	c, err := s.commissions.GetByID(ctx, id)
+	if err != nil {
+		return domain.Commission{}, err
+	}
+	if !actor.IsStaff() && c.PatronID != actor.UserID {
+		return domain.Commission{}, fmt.Errorf("%w: patrons can only view their own commissions", domain.ErrForbidden)
+	}
+	if err := attachAssignedSmith(ctx, s.smiths, &c); err != nil {
+		return domain.Commission{}, err
+	}
+	return c, nil
 }
 
 func (s *CommissionService) ListCommissions(ctx context.Context, actor Actor, filter domain.CommissionFilter) ([]domain.Commission, int, error) {
@@ -121,39 +127,44 @@ func (s *CommissionService) ListCommissions(ctx context.Context, actor Actor, fi
 		filter.Offset = 0
 	}
 
-	var items []domain.Commission
-	var total int
-	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		list, count, err := repos.Commissions.List(txCtx, filter)
-		if err != nil {
-			return err
-		}
-		for i := range list {
-			if err := attachAssignedSmith(txCtx, repos.Smiths, &list[i]); err != nil {
-				return err
+	list, total, err := s.commissions.List(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	seen := make(map[uuid.UUID]struct{})
+	smithIDs := make([]uuid.UUID, 0, len(list))
+	for i := range list {
+		if list[i].AssignedSmithID != nil {
+			sid := *list[i].AssignedSmithID
+			if _, ok := seen[sid]; !ok {
+				seen[sid] = struct{}{}
+				smithIDs = append(smithIDs, sid)
 			}
 		}
-		items = list
-		total = count
-		return nil
-	})
-	return items, total, err
+	}
+	if len(smithIDs) > 0 {
+		byID, err := s.smiths.GetByIDs(ctx, smithIDs)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range list {
+			if list[i].AssignedSmithID != nil {
+				if proj, ok := byID[*list[i].AssignedSmithID]; ok {
+					p := proj
+					list[i].AssignedSmith = &p
+				}
+			}
+		}
+	}
+	return list, total, nil
 }
 
 func (s *CommissionService) ListProjectedSmiths(ctx context.Context, actor Actor, filter domain.SmithProjectionFilter) ([]domain.SmithProjection, error) {
 	if !actor.IsStaff() {
 		return nil, fmt.Errorf("%w: staff role required", domain.ErrForbidden)
 	}
-	var items []domain.SmithProjection
-	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		list, err := repos.Smiths.List(txCtx, filter)
-		if err != nil {
-			return err
-		}
-		items = list
-		return nil
-	})
-	return items, err
+	return s.smiths.List(ctx, filter)
 }
 
 func (s *CommissionService) CheckCommissionMaterials(
@@ -175,18 +186,12 @@ func (s *CommissionService) CheckCommissionMaterials(
 		target = norm
 	}
 
-	err := s.uow.WithinTx(ctx, func(txCtx context.Context, repos TxRepositories) error {
-		c, err := repos.Commissions.GetByID(txCtx, id)
-		if err != nil {
-			return err
-		}
-		if overrideMaterials == nil {
-			target = c.RequiredMaterials
-		}
-		return nil
-	})
+	c, err := s.commissions.GetByID(ctx, id)
 	if err != nil {
 		return MaterialsAvailabilityResult{}, err
+	}
+	if overrideMaterials == nil {
+		target = c.RequiredMaterials
 	}
 	if len(target) == 0 {
 		return MaterialsAvailabilityResult{AllSufficient: true, Items: []MaterialsAvailabilityItem{}}, nil

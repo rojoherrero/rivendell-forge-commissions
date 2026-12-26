@@ -6,8 +6,11 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
+
+const redactedValue = "[REDACTED]"
 
 // Duration wraps time.Duration so YAML accepts Go duration strings ("5s", "250ms").
 type Duration time.Duration
@@ -18,7 +21,7 @@ func (d *Duration) UnmarshalYAML(unmarshal func(any) error) error {
 	if err := unmarshal(&raw); err != nil {
 		return err
 	}
-	parsed, err := time.ParseDuration(raw)
+	parsed, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil {
 		return fmt.Errorf("invalid duration %q: %w", raw, err)
 	}
@@ -29,6 +32,11 @@ func (d *Duration) UnmarshalYAML(unmarshal func(any) error) error {
 // Std converts Duration to time.Duration.
 func (d Duration) Std() time.Duration {
 	return time.Duration(d)
+}
+
+// String formats the duration using time.Duration's representation.
+func (d Duration) String() string {
+	return time.Duration(d).String()
 }
 
 // Config is the fully resolved runtime configuration for rivendell-forge-commissions.
@@ -44,11 +52,12 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Port            int      `yaml:"port"`
-	ReadTimeout     Duration `yaml:"read_timeout"`
-	WriteTimeout    Duration `yaml:"write_timeout"`
-	IdleTimeout     Duration `yaml:"idle_timeout"`
-	ShutdownTimeout Duration `yaml:"shutdown_timeout"`
+	Port              int      `yaml:"port"`
+	ReadHeaderTimeout Duration `yaml:"read_header_timeout"`
+	ReadTimeout       Duration `yaml:"read_timeout"`
+	WriteTimeout      Duration `yaml:"write_timeout"`
+	IdleTimeout       Duration `yaml:"idle_timeout"`
+	ShutdownTimeout   Duration `yaml:"shutdown_timeout"`
 }
 
 type DatabaseConfig struct {
@@ -56,7 +65,7 @@ type DatabaseConfig struct {
 	Port           int    `yaml:"port"`
 	Name           string `yaml:"name"`
 	User           string `yaml:"user"`
-	SSLMode        string `yaml:"sslmode"`
+	SSLMode        string `yaml:"ssl_mode"`
 	MaxConnections int32  `yaml:"max_connections"`
 
 	// Runtime-only fields populated exclusively from Layer 3/4 env/secret files (never YAML).
@@ -108,8 +117,8 @@ type AuthConfig struct {
 	JWKSCacheTTL           Duration `yaml:"jwks_cache_ttl"`
 	JWKSMinRefreshInterval Duration `yaml:"jwks_min_refresh_interval"`
 	JWKSHTTPTimeout        Duration `yaml:"jwks_http_timeout"`
-	JWTIssuer              string   `yaml:"jwt_issuer"`
-	JWTAudience            string   `yaml:"jwt_audience"`
+	Issuer                 string   `yaml:"issuer"`
+	Audience               string   `yaml:"audience"`
 	JWTLeeway              Duration `yaml:"jwt_leeway"`
 }
 
@@ -123,6 +132,22 @@ type LoggingConfig struct {
 	Dir   string `yaml:"dir"`
 }
 
+// SlogLevel parses LoggingConfig.Level into a slog.Level.
+func (l LoggingConfig) SlogLevel() (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(l.Level)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("invalid logging.level %q (expected debug, info, warn, or error)", l.Level)
+	}
+}
+
 type ObservabilityConfig struct {
 	ServiceName  string  `yaml:"service_name"`
 	OTLPEndpoint string  `yaml:"otlp_endpoint"`
@@ -132,24 +157,79 @@ type ObservabilityConfig struct {
 
 // LogValue implements slog.LogValuer to guarantee secrets are never logged.
 func (c Config) LogValue() slog.Value {
-	otlpEndpoint := c.Observability.OTLPEndpoint
-	if otlpEndpoint == "" {
-		otlpEndpoint = "disabled"
-	}
 	return slog.GroupValue(
-		slog.Int("server_port", c.Server.Port),
-		slog.String("db_host", c.Database.Host),
-		slog.Int("db_port", c.Database.Port),
-		slog.String("db_name", c.Database.Name),
-		slog.String("db_user", c.Database.User),
-		slog.String("db_password", "[REDACTED]"),
-		slog.String("nats_url", c.NATS.URL),
-		slog.String("jwks_url", c.Auth.JWKSURL),
-		slog.String("materials_grpc_address", c.MaterialsGRPC.Address),
-		slog.String("log_level", c.Logging.Level),
-		slog.String("log_dir", c.Logging.Dir),
-		slog.String("otel_service_name", c.Observability.ServiceName),
-		slog.String("otel_endpoint", otlpEndpoint),
-		slog.String("otel_sampler", c.Observability.Sampler),
+		slog.Group("server",
+			slog.Int("port", c.Server.Port),
+			slog.Duration("read_header_timeout", c.Server.ReadHeaderTimeout.Std()),
+			slog.Duration("read_timeout", c.Server.ReadTimeout.Std()),
+			slog.Duration("write_timeout", c.Server.WriteTimeout.Std()),
+			slog.Duration("idle_timeout", c.Server.IdleTimeout.Std()),
+			slog.Duration("shutdown_timeout", c.Server.ShutdownTimeout.Std()),
+		),
+		slog.Group("database",
+			slog.String("host", c.Database.Host),
+			slog.Int("port", c.Database.Port),
+			slog.String("name", c.Database.Name),
+			slog.String("user", c.Database.User),
+			slog.String("ssl_mode", c.Database.SSLMode),
+			slog.Int("max_connections", int(c.Database.MaxConnections)),
+			slog.String("password", redactIfSet(c.Database.Password)),
+			slog.String("url", redactIfSet(c.Database.ExplicitURL)),
+		),
+		slog.Group("nats",
+			slog.String("url", c.NATS.URL),
+			slog.String("commissions_stream", c.NATS.CommissionsStream),
+			slog.String("smiths_stream", c.NATS.SmithsStream),
+			slog.String("materials_stream", c.NATS.MaterialsStream),
+			slog.String("dlq_stream", c.NATS.DLQStream),
+		),
+		slog.Group("auth",
+			slog.String("jwks_url", c.Auth.JWKSURL),
+			slog.String("issuer", c.Auth.Issuer),
+			slog.String("audience", c.Auth.Audience),
+		),
+		slog.Group("materials_grpc",
+			slog.String("address", c.MaterialsGRPC.Address),
+			slog.Duration("timeout", c.MaterialsGRPC.Timeout.Std()),
+		),
+		slog.Group("logging",
+			slog.String("level", c.Logging.Level),
+			slog.String("dir", c.Logging.Dir),
+		),
+		slog.Group("observability",
+			slog.String("service_name", c.Observability.ServiceName),
+			slog.String("otlp_endpoint", formatOTLPEndpointForLog(c.Observability.OTLPEndpoint)),
+			slog.String("sampler", c.Observability.Sampler),
+			slog.Float64("sampler_arg", c.Observability.SamplerArg),
+		),
 	)
+}
+
+// String implements fmt.Stringer with all secret fields redacted.
+func (c Config) String() string {
+	return fmt.Sprintf(
+		"Config{server.port=%d db=%s:%d/%s?sslmode=%s(max_conns=%d,password=%s,url=%s) nats=%s(%s) auth=%s(iss=%s,aud=%s) materials_grpc=%s(%s) log=%s(%s) obs=%s(otlp=%s,sampler=%s,arg=%g)}",
+		c.Server.Port,
+		c.Database.Host, c.Database.Port, c.Database.Name, c.Database.SSLMode, c.Database.MaxConnections,
+		redactIfSet(c.Database.Password), redactIfSet(c.Database.ExplicitURL),
+		c.NATS.URL, c.NATS.CommissionsStream,
+		c.Auth.JWKSURL, c.Auth.Issuer, c.Auth.Audience,
+		c.MaterialsGRPC.Address, c.MaterialsGRPC.Timeout,
+		c.Logging.Level, c.Logging.Dir,
+		c.Observability.ServiceName, formatOTLPEndpointForLog(c.Observability.OTLPEndpoint), c.Observability.Sampler, c.Observability.SamplerArg,
+	)
+}
+
+func formatOTLPEndpointForLog(endpoint string) string {
+	if strings.TrimSpace(endpoint) == "" {
+		return "disabled"
+	}
+	return endpoint
+}
+
+func redactIfSet(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return ""
+	}
+	return redactedValue
 }

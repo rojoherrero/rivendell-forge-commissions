@@ -10,7 +10,6 @@ import (
 	stdhttp "net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -70,7 +69,10 @@ func run() error {
 		_ = shutdownTrace(shutCtx)
 	}()
 
-	minLevel := parseLogLevel(cfg.Logging.Level)
+	minLevel, err := cfg.Logging.SlogLevel()
+	if err != nil {
+		return err
+	}
 	otelLogHandler, shutdownLog, err := observability.InitLogging(ctx, cfg.Observability, minLevel)
 	if err != nil {
 		return fmt.Errorf("init otel logging: %w", err)
@@ -148,12 +150,14 @@ func run() error {
 		CacheTTL:           cfg.Auth.JWKSCacheTTL.Std(),
 		MinRefreshInterval: cfg.Auth.JWKSMinRefreshInterval.Std(),
 		HTTPTimeout:        cfg.Auth.JWKSHTTPTimeout.Std(),
-		Issuer:             cfg.Auth.JWTIssuer,
-		Audience:           cfg.Auth.JWTAudience,
+		Issuer:             cfg.Auth.Issuer,
+		Audience:           cfg.Auth.Audience,
 		Leeway:             cfg.Auth.JWTLeeway.Std(),
 	})
 
-	commissionSvc := app.NewCommissionService(uow, materialsClient, app.SystemClock{}, logger)
+	commissionsRepo := postgres.NewCommissionRepo(pool)
+	smithsRepo := postgres.NewSmithProjectionRepo(pool)
+	commissionSvc := app.NewCommissionService(uow, commissionsRepo, smithsRepo, materialsClient, app.SystemClock{}, logger)
 	eventSyncSvc := app.NewEventSyncService(uow, app.SystemClock{})
 
 	smithsConsumer := natsadapter.NewPullConsumer(js, natsadapter.ConsumerConfig{
@@ -183,18 +187,22 @@ func run() error {
 	}
 
 	httpServer := &stdhttp.Server{
-		Addr:         fmt.Sprintf(":%d", cfg.Server.Port),
-		Handler:      httpadapter.NewServer(commissionSvc, verifier, readyCheck, logger).Handler(),
-		ReadTimeout:  cfg.Server.ReadTimeout.Std(),
-		WriteTimeout: cfg.Server.WriteTimeout.Std(),
-		IdleTimeout:  cfg.Server.IdleTimeout.Std(),
+		Addr:              fmt.Sprintf(":%d", cfg.Server.Port),
+		Handler:           httpadapter.NewServer(commissionSvc, verifier, readyCheck, logger).Handler(),
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout.Std(),
+		ReadTimeout:       cfg.Server.ReadTimeout.Std(),
+		WriteTimeout:      cfg.Server.WriteTimeout.Std(),
+		IdleTimeout:       cfg.Server.IdleTimeout.Std(),
 	}
+
+	bgCtx, cancelBg := context.WithCancel(context.Background())
+	defer cancelBg()
 
 	var wg sync.WaitGroup
 	wg.Add(3)
-	go func() { defer wg.Done(); relay.Run(ctx) }()
-	go func() { defer wg.Done(); smithsConsumer.Run(ctx) }()
-	go func() { defer wg.Done(); materialsConsumer.Run(ctx) }()
+	go func() { defer wg.Done(); relay.Run(bgCtx) }()
+	go func() { defer wg.Done(); smithsConsumer.Run(bgCtx) }()
+	go func() { defer wg.Done(); materialsConsumer.Run(bgCtx) }()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -208,27 +216,18 @@ func run() error {
 	select {
 	case err := <-errCh:
 		stop()
+		cancelBg()
 		wg.Wait()
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down rivendell-forge-commissions")
 		shutCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout.Std())
 		defer cancel()
-		_ = httpServer.Shutdown(shutCtx)
+		if err := httpServer.Shutdown(shutCtx); err != nil {
+			logger.Error("http server shutdown error", "err", err)
+		}
+		cancelBg()
 		wg.Wait()
 		return nil
-	}
-}
-
-func parseLogLevel(raw string) slog.Level {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "debug":
-		return slog.LevelDebug
-	case "warn", "warning":
-		return slog.LevelWarn
-	case "error":
-		return slog.LevelError
-	default:
-		return slog.LevelInfo
 	}
 }

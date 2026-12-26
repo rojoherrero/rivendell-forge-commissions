@@ -14,7 +14,7 @@ func TestCommissionFullLifecycleAndReReserveAfterExpiry(t *testing.T) {
 	repos := newFakeRepos()
 	mats := &fakeMaterialsClient{checkResp: MaterialsAvailabilityResult{AllSufficient: true}}
 	clk := fixedClock{t: time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)}
-	svc := NewCommissionService(repos, mats, clk, nil)
+	svc := NewCommissionService(repos, repos, fakeSmithAdapter{r: repos}, mats, clk, nil)
 	syncSvc := NewEventSyncService(repos, clk)
 
 	patron := Actor{UserID: uuid.New(), Roles: []domain.Role{domain.RolePatron}}

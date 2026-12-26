@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,38 @@ func TestNewCommissionValidationAndDefaults(t *testing.T) {
 	}
 	if _, err := NormalizeMaterialRequirements([]MaterialRequirement{{MaterialID: matID, Quantity: 0}}); !errors.Is(err, ErrValidation) {
 		t.Fatal("expected validation error for non-positive quantity")
+	}
+	if _, err := NormalizeMaterialRequirements([]MaterialRequirement{
+		{MaterialID: matID, Quantity: math.MaxInt64},
+		{MaterialID: matID, Quantity: 1},
+	}); !errors.Is(err, ErrValidation) {
+		t.Fatal("expected validation error for int64 quantity overflow")
+	}
+
+	// UTF-8 rune count validation: 200 multi-byte runes allowed, 201 rejected; 2000 allowed, 2001 rejected.
+	if _, err := NewCommission(uuid.New(), uuid.New(), uuid.New(), strings.Repeat("é", 200), strings.Repeat("剑", 2000), CategoryBlades, PriorityStandard, nil, now); err != nil {
+		t.Fatalf("expected 200-rune title and 2000-rune description to succeed: %v", err)
+	}
+	if _, err := NewCommission(uuid.New(), uuid.New(), uuid.New(), strings.Repeat("é", 201), "", CategoryBlades, PriorityStandard, nil, now); !errors.Is(err, ErrValidation) {
+		t.Fatal("expected validation error for 201-rune title")
+	}
+	if _, err := NewCommission(uuid.New(), uuid.New(), uuid.New(), "X", strings.Repeat("剑", 2001), CategoryBlades, PriorityStandard, nil, now); !errors.Is(err, ErrValidation) {
+		t.Fatal("expected validation error for 2001-rune description")
+	}
+
+	// All 8 outbound commission events implement the sealed DomainEvent marker interface.
+	events := []DomainEvent{
+		CommissionSubmittedEvent{},
+		CommissionQuotedEvent{},
+		CommissionApprovedEvent{},
+		CommissionAssignedEvent{},
+		CommissionStartedEvent{},
+		CommissionCompletedEvent{},
+		CommissionCancelledEvent{},
+		CommissionMaterialsExpiredEvent{},
+	}
+	for _, ev := range events {
+		ev.isDomainEvent()
 	}
 }
 

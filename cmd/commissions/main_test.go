@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log/slog"
 	stdhttp "net/http"
 	"net/http/httptest"
 	"os"
@@ -43,9 +42,18 @@ func TestDailyFileWriterRotation(t *testing.T) {
 	}
 	_ = w2.Close()
 	_ = w2.Close()
+
+	// Creating writer against a regular file path fails MkdirAll cleanly.
+	blockingFile := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocking file: %v", err)
+	}
+	if _, err := newDailyFileWriterWithClock(blockingFile, "commissions", func() time.Time { return now }); err == nil {
+		t.Fatal("expected error when log dir is a file")
+	}
 }
 
-func TestHealthcheckAndLogLevel(t *testing.T) {
+func TestHealthcheck(t *testing.T) {
 	okSrv := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, _ *stdhttp.Request) {
 		w.WriteHeader(stdhttp.StatusOK)
 	}))
@@ -62,7 +70,7 @@ func TestHealthcheckAndLogLevel(t *testing.T) {
 		t.Fatal("expected error for 503 readyz")
 	}
 
-	if parseLogLevel("debug") != slog.LevelDebug || parseLogLevel("warn") != slog.LevelWarn || parseLogLevel("error") != slog.LevelError || parseLogLevel("info") != slog.LevelInfo {
-		t.Fatal("unexpected parseLogLevel result")
+	if err := runHealthcheck(1); err == nil {
+		t.Fatal("expected error for unreachable healthcheck port")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/adapter/postgres/sqlcgen"
+	"github.com/rojoherrero/rivendell-forge-commissions/internal/domain"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/observability"
 )
 
@@ -22,7 +23,7 @@ type EncodedEvent struct {
 }
 
 // EventEncoder serializes domain events into Protobuf wire payloads.
-type EventEncoder func(event any) (EncodedEvent, error)
+type EventEncoder func(event domain.DomainEvent) (EncodedEvent, error)
 
 // OutboxRecord represents one locked pending row in outbox_events.
 type OutboxRecord struct {
@@ -43,7 +44,7 @@ type outboxEventWriter struct {
 	written *bool
 }
 
-func (w *outboxEventWriter) Enqueue(ctx context.Context, event any) error {
+func (w *outboxEventWriter) Enqueue(ctx context.Context, event domain.DomainEvent) error {
 	encoded, err := w.encode(event)
 	if err != nil {
 		return fmt.Errorf("encode outbox event: %w", err)

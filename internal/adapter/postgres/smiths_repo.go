@@ -9,11 +9,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/adapter/postgres/sqlcgen"
+	"github.com/rojoherrero/rivendell-forge-commissions/internal/app"
 	"github.com/rojoherrero/rivendell-forge-commissions/internal/domain"
 )
 
 type smithProjectionRepo struct {
 	q sqlcgen.Querier
+}
+
+// NewSmithProjectionRepo returns a SmithProjectionRepository backed by db (e.g., *pgxpool.Pool).
+func NewSmithProjectionRepo(db sqlcgen.DBTX) app.SmithProjectionRepository {
+	return &smithProjectionRepo{q: sqlcgen.New(db)}
 }
 
 func (r *smithProjectionRepo) UpsertOnboarded(ctx context.Context, p domain.SmithProjection) error {
@@ -62,6 +68,21 @@ func (r *smithProjectionRepo) GetByID(ctx context.Context, identityID uuid.UUID)
 		return domain.SmithProjection{}, fmt.Errorf("get smith projection: %w", err)
 	}
 	return mapSmithProjectionRow(row), nil
+}
+
+func (r *smithProjectionRepo) GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.SmithProjection, error) {
+	out := make(map[uuid.UUID]domain.SmithProjection, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.q.ListSmithProjectionsByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("list smith projections by ids: %w", err)
+	}
+	for _, row := range rows {
+		out[row.IdentityID] = mapSmithProjectionRow(row)
+	}
+	return out, nil
 }
 
 func (r *smithProjectionRepo) List(ctx context.Context, filter domain.SmithProjectionFilter) ([]domain.SmithProjection, error) {

@@ -102,6 +102,40 @@ func (q *Queries) ListSmithProjections(ctx context.Context, arg ListSmithProject
 	return items, nil
 }
 
+const listSmithProjectionsByIDs = `-- name: ListSmithProjectionsByIDs :many
+SELECT identity_id, display_name, rank, availability, specialties, bio, active, updated_at FROM smith_projections
+WHERE identity_id = ANY($1::uuid[])
+`
+
+func (q *Queries) ListSmithProjectionsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]SmithProjection, error) {
+	rows, err := q.db.Query(ctx, listSmithProjectionsByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SmithProjection{}
+	for rows.Next() {
+		var i SmithProjection
+		if err := rows.Scan(
+			&i.IdentityID,
+			&i.DisplayName,
+			&i.Rank,
+			&i.Availability,
+			&i.Specialties,
+			&i.Bio,
+			&i.Active,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markSmithDeactivated = `-- name: MarkSmithDeactivated :exec
 UPDATE smith_projections
 SET active = FALSE, availability = 'unavailable', updated_at = $2

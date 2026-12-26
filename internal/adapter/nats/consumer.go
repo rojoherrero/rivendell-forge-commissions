@@ -40,11 +40,12 @@ type ConsumerConfig struct {
 
 // PullConsumer runs a durable JetStream pull consumer with W3C trace extraction and DLQ handling.
 type PullConsumer struct {
-	js      jetstream.JetStream
-	cfg     ConsumerConfig
-	handler EventHandler
-	dlq     DLQPublisher
-	logger  *slog.Logger
+	js         jetstream.JetStream
+	cfg        ConsumerConfig
+	handler    EventHandler
+	dlq        DLQPublisher
+	logger     *slog.Logger
+	retryDelay time.Duration
 }
 
 func NewPullConsumer(js jetstream.JetStream, cfg ConsumerConfig, handler EventHandler, dlq DLQPublisher, logger *slog.Logger) *PullConsumer {
@@ -58,11 +59,12 @@ func NewPullConsumer(js jetstream.JetStream, cfg ConsumerConfig, handler EventHa
 		logger = slog.Default()
 	}
 	return &PullConsumer{
-		js:      js,
-		cfg:     cfg,
-		handler: handler,
-		dlq:     dlq,
-		logger:  logger,
+		js:         js,
+		cfg:        cfg,
+		handler:    handler,
+		dlq:        dlq,
+		logger:     logger,
+		retryDelay: 2 * time.Second,
 	}
 }
 
@@ -74,7 +76,7 @@ func (c *PullConsumer) Run(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(2 * time.Second):
+			case <-time.After(c.retryDelay):
 				continue
 			}
 		}
@@ -87,14 +89,26 @@ func (c *PullConsumer) Run(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(2 * time.Second):
+			case <-time.After(c.retryDelay):
 				continue
 			}
 		}
 
-		<-ctx.Done()
-		cc.Stop()
-		return
+		select {
+		case <-ctx.Done():
+			cc.Drain()
+			return
+		case <-cc.Closed():
+			if ctx.Err() != nil {
+				return
+			}
+			c.logger.WarnContext(ctx, "JetStream consume closed unexpectedly; reconnecting", "stream", c.cfg.Stream, "durable", c.cfg.Durable)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(c.retryDelay):
+			}
+		}
 	}
 }
 
@@ -108,7 +122,7 @@ func (c *PullConsumer) ensureConsumer(ctx context.Context) (jetstream.Consumer, 
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
 		FilterSubject: c.cfg.FilterSubject,
-		MaxDeliver:    c.cfg.MaxDeliver,
+		MaxDeliver:    c.cfg.MaxDeliver + 3,
 	})
 }
 
@@ -161,7 +175,14 @@ func (c *PullConsumer) processMessage(ctx context.Context, msg jetstream.Msg) {
 func (c *PullConsumer) routeToDLQAndTerm(ctx context.Context, msg jetstream.Msg, reason string, deliveries uint64) {
 	if c.dlq != nil {
 		if err := c.dlq.PublishDLQ(ctx, msg.Subject(), reason, c.cfg.Durable, deliveries, msg.Data()); err != nil {
-			c.logger.ErrorContext(ctx, "failed to publish poison message to DLQ", "subject", msg.Subject(), "reason", reason, "err", err)
+			c.logger.ErrorContext(ctx, "failed to publish poison message to DLQ; naking for retry",
+				"subject", msg.Subject(),
+				"reason", reason,
+				"deliveries", deliveries,
+				"err", err,
+			)
+			_ = msg.NakWithDelay(c.cfg.NakDelay)
+			return
 		}
 	}
 	_ = msg.Term()

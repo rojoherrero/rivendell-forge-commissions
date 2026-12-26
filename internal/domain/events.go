@@ -17,6 +17,11 @@ const (
 	SubjectCommissionMaterialsExpired = "forge.commissions.v1.materials_expired"
 )
 
+// DomainEvent is a sealed marker interface implemented by all outbound commission events.
+type DomainEvent interface {
+	isDomainEvent()
+}
+
 // EventMetadata is transport-agnostic metadata carried on emitted domain events.
 type EventMetadata struct {
 	EventID       uuid.UUID
@@ -95,6 +100,15 @@ type CommissionMaterialsExpiredEvent struct {
 	ReservationKey string
 	Reason         string
 }
+
+func (CommissionSubmittedEvent) isDomainEvent()        {}
+func (CommissionQuotedEvent) isDomainEvent()           {}
+func (CommissionApprovedEvent) isDomainEvent()         {}
+func (CommissionAssignedEvent) isDomainEvent()         {}
+func (CommissionStartedEvent) isDomainEvent()          {}
+func (CommissionCompletedEvent) isDomainEvent()        {}
+func (CommissionCancelledEvent) isDomainEvent()        {}
+func (CommissionMaterialsExpiredEvent) isDomainEvent() {}
 
 // Inbound event models decoded from FORGE_SMITHS and FORGE_MATERIALS.
 

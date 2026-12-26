@@ -41,7 +41,9 @@ func (SystemClock) Now() time.Time { return time.Now().UTC() }
 type CommissionRepository interface {
 	Create(ctx context.Context, c domain.Commission) error
 	GetByID(ctx context.Context, id uuid.UUID) (domain.Commission, error)
+	GetByIDForUpdate(ctx context.Context, id uuid.UUID) (domain.Commission, error)
 	GetByReservationID(ctx context.Context, reservationID uuid.UUID) (domain.Commission, error)
+	GetByReservationIDForUpdate(ctx context.Context, reservationID uuid.UUID) (domain.Commission, error)
 	List(ctx context.Context, filter domain.CommissionFilter) ([]domain.Commission, int, error)
 	Update(ctx context.Context, c domain.Commission) error
 }
@@ -53,6 +55,7 @@ type SmithProjectionRepository interface {
 	UpdateAvailability(ctx context.Context, identityID uuid.UUID, availability string, updatedAt time.Time) error
 	MarkDeactivated(ctx context.Context, identityID uuid.UUID, updatedAt time.Time) error
 	GetByID(ctx context.Context, identityID uuid.UUID) (domain.SmithProjection, error)
+	GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.SmithProjection, error)
 	List(ctx context.Context, filter domain.SmithProjectionFilter) ([]domain.SmithProjection, error)
 }
 
@@ -63,7 +66,7 @@ type ProcessedEventsRepository interface {
 
 // OutboxWriter enqueues serialized domain events inside the active transaction.
 type OutboxWriter interface {
-	Enqueue(ctx context.Context, event any) error
+	Enqueue(ctx context.Context, event domain.DomainEvent) error
 }
 
 // TxRepositories bundles transaction-scoped repositories exposed by UnitOfWork.

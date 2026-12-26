@@ -90,12 +90,88 @@ func (q *Queries) GetCommissionByID(ctx context.Context, id uuid.UUID) (Commissi
 	return i, err
 }
 
+const getCommissionByIDForUpdate = `-- name: GetCommissionByIDForUpdate :one
+SELECT id, patron_id, title, description, item_category, priority, status, assigned_smith_id, reservation_id, reservation_key, reservation_attempt, reservation_status, reservation_expires_at, quoted_amount, quoted_currency, quoted_at, approved_by, approved_at, started_at, completed_at, cancelled_at, cancellation_reason, completion_notes, created_by, created_at, updated_at FROM commissions WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetCommissionByIDForUpdate(ctx context.Context, id uuid.UUID) (Commission, error) {
+	row := q.db.QueryRow(ctx, getCommissionByIDForUpdate, id)
+	var i Commission
+	err := row.Scan(
+		&i.ID,
+		&i.PatronID,
+		&i.Title,
+		&i.Description,
+		&i.ItemCategory,
+		&i.Priority,
+		&i.Status,
+		&i.AssignedSmithID,
+		&i.ReservationID,
+		&i.ReservationKey,
+		&i.ReservationAttempt,
+		&i.ReservationStatus,
+		&i.ReservationExpiresAt,
+		&i.QuotedAmount,
+		&i.QuotedCurrency,
+		&i.QuotedAt,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.CancelledAt,
+		&i.CancellationReason,
+		&i.CompletionNotes,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getCommissionByReservationID = `-- name: GetCommissionByReservationID :one
 SELECT id, patron_id, title, description, item_category, priority, status, assigned_smith_id, reservation_id, reservation_key, reservation_attempt, reservation_status, reservation_expires_at, quoted_amount, quoted_currency, quoted_at, approved_by, approved_at, started_at, completed_at, cancelled_at, cancellation_reason, completion_notes, created_by, created_at, updated_at FROM commissions WHERE reservation_id = $1
 `
 
 func (q *Queries) GetCommissionByReservationID(ctx context.Context, reservationID *uuid.UUID) (Commission, error) {
 	row := q.db.QueryRow(ctx, getCommissionByReservationID, reservationID)
+	var i Commission
+	err := row.Scan(
+		&i.ID,
+		&i.PatronID,
+		&i.Title,
+		&i.Description,
+		&i.ItemCategory,
+		&i.Priority,
+		&i.Status,
+		&i.AssignedSmithID,
+		&i.ReservationID,
+		&i.ReservationKey,
+		&i.ReservationAttempt,
+		&i.ReservationStatus,
+		&i.ReservationExpiresAt,
+		&i.QuotedAmount,
+		&i.QuotedCurrency,
+		&i.QuotedAt,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.CancelledAt,
+		&i.CancellationReason,
+		&i.CompletionNotes,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getCommissionByReservationIDForUpdate = `-- name: GetCommissionByReservationIDForUpdate :one
+SELECT id, patron_id, title, description, item_category, priority, status, assigned_smith_id, reservation_id, reservation_key, reservation_attempt, reservation_status, reservation_expires_at, quoted_amount, quoted_currency, quoted_at, approved_by, approved_at, started_at, completed_at, cancelled_at, cancellation_reason, completion_notes, created_by, created_at, updated_at FROM commissions WHERE reservation_id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetCommissionByReservationIDForUpdate(ctx context.Context, reservationID *uuid.UUID) (Commission, error) {
+	row := q.db.QueryRow(ctx, getCommissionByReservationIDForUpdate, reservationID)
 	var i Commission
 	err := row.Scan(
 		&i.ID,
@@ -230,6 +306,33 @@ ORDER BY material_id
 
 func (q *Queries) ListCommissionMaterials(ctx context.Context, commissionID uuid.UUID) ([]CommissionMaterial, error) {
 	rows, err := q.db.Query(ctx, listCommissionMaterials, commissionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CommissionMaterial{}
+	for rows.Next() {
+		var i CommissionMaterial
+		if err := rows.Scan(&i.CommissionID, &i.MaterialID, &i.Quantity); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCommissionMaterialsByCommissionIDs = `-- name: ListCommissionMaterialsByCommissionIDs :many
+SELECT commission_id, material_id, quantity
+FROM commission_materials
+WHERE commission_id = ANY($1::uuid[])
+ORDER BY commission_id, material_id
+`
+
+func (q *Queries) ListCommissionMaterialsByCommissionIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]CommissionMaterial, error) {
+	rows, err := q.db.Query(ctx, listCommissionMaterialsByCommissionIDs, dollar_1)
 	if err != nil {
 		return nil, err
 	}

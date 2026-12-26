@@ -76,13 +76,13 @@ func (s *Server) requireAuth(next stdhttp.HandlerFunc) stdhttp.HandlerFunc {
 	return func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		authz := strings.TrimSpace(r.Header.Get("Authorization"))
 		if !strings.HasPrefix(authz, "Bearer ") {
-			writeDomainError(w, r, domain.ErrUnauthorized)
+			s.writeDomainError(w, r, domain.ErrUnauthorized)
 			return
 		}
 		rawToken := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
 		actor, err := s.verifier.VerifyAccessToken(r.Context(), rawToken)
 		if err != nil {
-			writeDomainError(w, r, domain.ErrUnauthorized)
+			s.writeDomainError(w, r, domain.ErrUnauthorized)
 			return
 		}
 		ctx := app.WithActor(r.Context(), actor)
@@ -97,7 +97,7 @@ func writeJSON(w stdhttp.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func writeDomainError(w stdhttp.ResponseWriter, r *stdhttp.Request, err error) {
+func (s *Server) writeDomainError(w stdhttp.ResponseWriter, r *stdhttp.Request, err error) {
 	reqID := app.CorrelationIDFromContext(r.Context())
 	switch {
 	case errors.Is(err, domain.ErrValidation):
@@ -113,6 +113,12 @@ func writeDomainError(w stdhttp.ResponseWriter, r *stdhttp.Request, err error) {
 	case errors.Is(err, domain.ErrUpstreamFailure):
 		writeJSON(w, stdhttp.StatusBadGateway, errorResponse{Code: "upstream_error", Message: err.Error(), RequestID: reqID})
 	default:
+		s.logger.ErrorContext(r.Context(), "internal server error",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"request_id", reqID,
+			"err", err,
+		)
 		writeJSON(w, stdhttp.StatusInternalServerError, errorResponse{Code: "internal_error", Message: "internal server error", RequestID: reqID})
 	}
 }
@@ -129,6 +135,9 @@ func decodeOptionalJSON(r *stdhttp.Request, dst any) error {
 		}
 		return err
 	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain a single JSON value")
+	}
 	return nil
 }
 
@@ -138,5 +147,11 @@ func decodeRequiredJSON(r *stdhttp.Request, dst any) error {
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain a single JSON value")
+	}
+	return nil
 }

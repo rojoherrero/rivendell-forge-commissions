@@ -39,8 +39,14 @@ WHERE id = $1;
 -- name: GetCommissionByID :one
 SELECT * FROM commissions WHERE id = $1;
 
+-- name: GetCommissionByIDForUpdate :one
+SELECT * FROM commissions WHERE id = $1 FOR UPDATE;
+
 -- name: GetCommissionByReservationID :one
 SELECT * FROM commissions WHERE reservation_id = $1;
+
+-- name: GetCommissionByReservationIDForUpdate :one
+SELECT * FROM commissions WHERE reservation_id = $1 FOR UPDATE;
 
 -- name: ListCommissions :many
 SELECT * FROM commissions
@@ -72,3 +78,9 @@ SELECT commission_id, material_id, quantity
 FROM commission_materials
 WHERE commission_id = $1
 ORDER BY material_id;
+
+-- name: ListCommissionMaterialsByCommissionIDs :many
+SELECT commission_id, material_id, quantity
+FROM commission_materials
+WHERE commission_id = ANY($1::uuid[])
+ORDER BY commission_id, material_id;

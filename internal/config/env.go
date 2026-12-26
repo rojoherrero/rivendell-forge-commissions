@@ -18,12 +18,8 @@ func applyEnvOverrides(cfg *Config, lookup LookupFunc, readFile func(string) ([]
 }
 
 func applyCoreEnvOverrides(cfg *Config, lookup LookupFunc) error {
-	if v, ok := nonEmpty(lookup, "SERVER_PORT"); ok {
-		p, err := parsePositiveInt("SERVER_PORT", v)
-		if err != nil {
-			return err
-		}
-		cfg.Server.Port = p
+	if err := applyPortEnv(&cfg.Server.Port, lookup); err != nil {
+		return err
 	}
 	if v, ok := nonEmpty(lookup, "DATABASE_URL"); ok {
 		cfg.Database.ExplicitURL = v
@@ -44,8 +40,17 @@ func applyCoreEnvOverrides(cfg *Config, lookup LookupFunc) error {
 	if v, ok := nonEmpty(lookup, "DATABASE_USER"); ok {
 		cfg.Database.User = v
 	}
-	if v, ok := nonEmpty(lookup, "DATABASE_SSLMODE"); ok {
+	if v, ok := nonEmpty(lookup, "DATABASE_SSL_MODE"); ok {
 		cfg.Database.SSLMode = v
+	} else if v, ok := nonEmpty(lookup, "DATABASE_SSLMODE"); ok {
+		cfg.Database.SSLMode = v
+	}
+	if v, ok := nonEmpty(lookup, "DATABASE_MAX_CONNECTIONS"); ok {
+		p, err := parsePositiveInt("DATABASE_MAX_CONNECTIONS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Database.MaxConnections = int32(p)
 	}
 	if v, ok := nonEmpty(lookup, "NATS_URL"); ok {
 		cfg.NATS.URL = v
@@ -54,10 +59,10 @@ func applyCoreEnvOverrides(cfg *Config, lookup LookupFunc) error {
 		cfg.Auth.JWKSURL = v
 	}
 	if v, ok := nonEmpty(lookup, "JWT_ISSUER"); ok {
-		cfg.Auth.JWTIssuer = v
+		cfg.Auth.Issuer = v
 	}
 	if v, ok := nonEmpty(lookup, "JWT_AUDIENCE"); ok {
-		cfg.Auth.JWTAudience = v
+		cfg.Auth.Audience = v
 	}
 	if v, ok := nonEmpty(lookup, "MATERIALS_GRPC_ADDR"); ok {
 		cfg.MaterialsGRPC.Address = v
@@ -74,6 +79,25 @@ func applyCoreEnvOverrides(cfg *Config, lookup LookupFunc) error {
 	}
 	if v, ok := lookup("LOG_DIR"); ok {
 		cfg.Logging.Dir = strings.TrimSpace(v)
+	}
+	return nil
+}
+
+func applyPortEnv(dst *int, lookup LookupFunc) error {
+	if v, ok := nonEmpty(lookup, "PORT"); ok {
+		p, err := parsePositiveInt("PORT", v)
+		if err != nil {
+			return err
+		}
+		*dst = p
+		return nil
+	}
+	if v, ok := nonEmpty(lookup, "SERVER_PORT"); ok {
+		p, err := parsePositiveInt("SERVER_PORT", v)
+		if err != nil {
+			return err
+		}
+		*dst = p
 	}
 	return nil
 }

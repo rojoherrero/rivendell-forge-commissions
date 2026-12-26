@@ -2,6 +2,8 @@ package nats
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,9 +18,15 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-type fakeJSPublisher struct{ msgs []*nats.Msg }
+type fakeJSPublisher struct {
+	msgs []*nats.Msg
+	err  error
+}
 
 func (f *fakeJSPublisher) PublishMsg(_ context.Context, msg *nats.Msg, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	f.msgs = append(f.msgs, msg)
 	return &jetstream.PubAck{Stream: "FORGE_COMMISSIONS", Sequence: 1}, nil
 }
@@ -56,10 +64,17 @@ func TestEncodeAllCommissionEventsAndPublish(t *testing.T) {
 	now := time.Now().UTC()
 	cid, pid, sid, rid, mid := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	meta := func(subj string) domain.EventMetadata {
-		return domain.EventMetadata{EventID: uuid.New(), EventType: subj, OccurredAt: now, Producer: "rivendell-forge-commissions", CorrelationID: "req-1"}
+		return domain.EventMetadata{
+			EventID:       uuid.New(),
+			EventType:     subj,
+			OccurredAt:    now,
+			Producer:      "rivendell-forge-commissions",
+			CorrelationID: "req-1",
+			CausationID:   "cause-1",
+		}
 	}
 
-	events := []any{
+	events := []domain.DomainEvent{
 		domain.CommissionSubmittedEvent{Metadata: meta(domain.SubjectCommissionSubmitted), CommissionID: cid, PatronID: pid, Title: "Blade", ItemCategory: domain.CategoryBlades, Priority: domain.PriorityRoyal, RequiredMaterials: []domain.MaterialRequirement{{MaterialID: mid, Quantity: 2}}},
 		domain.CommissionQuotedEvent{Metadata: meta(domain.SubjectCommissionQuoted), CommissionID: cid, PatronID: pid, QuotedAmount: 500, QuotedCurrency: "silver_pieces", QuotedAt: now},
 		domain.CommissionApprovedEvent{Metadata: meta(domain.SubjectCommissionApproved), CommissionID: cid, PatronID: pid, ApprovedBy: sid, AssignedSmithID: &sid, ReservationID: &rid, ReservationKey: "k"},
@@ -82,14 +97,23 @@ func TestEncodeAllCommissionEventsAndPublish(t *testing.T) {
 			t.Fatalf("PublishRaw: %v", err)
 		}
 	}
-	if _, err := EncodeEvent("unsupported"); err == nil {
-		t.Fatal("expected error for unsupported event type")
+	if _, err := EncodeEvent(nil); err == nil {
+		t.Fatal("expected error for nil event")
 	}
 	if err := pub.PublishDLQ(context.Background(), "forge.smiths.v1.onboarded", "decode_error", "cons", 1, []byte("bad")); err != nil {
 		t.Fatalf("PublishDLQ: %v", err)
 	}
 	if len(fake.msgs) != len(events)+1 {
 		t.Fatalf("expected %d published msgs, got %d", len(events)+1, len(fake.msgs))
+	}
+
+	// Publish error paths
+	fake.err = errors.New("nats down")
+	if err := pub.PublishRaw(context.Background(), "s", "id", "c", "cause", []byte("x")); err == nil {
+		t.Fatal("expected PublishRaw error")
+	}
+	if err := pub.PublishDLQ(context.Background(), "s", "r", "cons", 1, []byte("x")); err == nil {
+		t.Fatal("expected PublishDLQ error")
 	}
 }
 
@@ -127,7 +151,31 @@ func TestDispatchInboundEventsAndHeaders(t *testing.T) {
 	if decErr, _ := DispatchEvent(context.Background(), "forge.smiths.v1.onboarded", []byte{0xff, 0xff}, spy); decErr == nil {
 		t.Fatal("expected decode error for corrupt bytes")
 	}
-	tp, ts := extractTraceHeaders(map[string][]string{"Traceparent": {"00-abc-def-01"}, "tracestate": {"k=v"}})
+
+	// Bad UUID / missing metadata fields in valid protobuf messages
+	badOnb, _ := proto.Marshal(&smithsv1.SmithOnboarded{Metadata: mkMeta("forge.smiths.v1.onboarded"), IdentityId: "bad-uuid"})
+	badProf, _ := proto.Marshal(&smithsv1.SmithProfileUpdated{Metadata: mkMeta("forge.smiths.v1.profile_updated"), IdentityId: "bad-uuid"})
+	badAvail, _ := proto.Marshal(&smithsv1.SmithAvailabilityChanged{Metadata: mkMeta("forge.smiths.v1.availability_changed"), IdentityId: "bad-uuid"})
+	badDeact, _ := proto.Marshal(&smithsv1.SmithDeactivated{Metadata: mkMeta("forge.smiths.v1.deactivated"), IdentityId: "bad-uuid"})
+	badRelRes, _ := proto.Marshal(&materialsv1.MaterialsReleased{Metadata: mkMeta("forge.materials.v1.released"), ReservationId: "bad-uuid", CommissionId: uuid.NewString()})
+	noMetaRel, _ := proto.Marshal(&materialsv1.MaterialsReleased{ReservationId: uuid.NewString()})
+	for _, tc := range []struct {
+		subj string
+		data []byte
+	}{
+		{"forge.smiths.v1.onboarded", badOnb},
+		{"forge.smiths.v1.profile_updated", badProf},
+		{"forge.smiths.v1.availability_changed", badAvail},
+		{"forge.smiths.v1.deactivated", badDeact},
+		{"forge.materials.v1.released", badRelRes},
+		{"forge.materials.v1.released", noMetaRel},
+	} {
+		if decErr, _ := DispatchEvent(context.Background(), tc.subj, tc.data, spy); decErr == nil {
+			t.Fatalf("expected decode error on bad payload for %s", tc.subj)
+		}
+	}
+
+	tp, ts := extractTraceHeaders(map[string][]string{"Traceparent": {"00-abc-def-01"}, "tracestate": {"k=v"}, "empty": {}})
 	if tp != "00-abc-def-01" || ts != "k=v" {
 		t.Fatalf("unexpected trace headers: tp=%q ts=%q", tp, ts)
 	}
@@ -167,14 +215,19 @@ type fakeJSMsg struct {
 	acked      bool
 	termed     bool
 	naked      bool
+	nakDelay   time.Duration
 }
 
-func (m *fakeJSMsg) Subject() string        { return m.subject }
-func (m *fakeJSMsg) Data() []byte           { return m.data }
-func (m *fakeJSMsg) Headers() nats.Header   { return m.headers }
-func (m *fakeJSMsg) Ack() error             { m.acked = true; return nil }
-func (m *fakeJSMsg) Term() error            { m.termed = true; return nil }
-func (m *fakeJSMsg) NakWithDelay(time.Duration) error { m.naked = true; return nil }
+func (m *fakeJSMsg) Subject() string      { return m.subject }
+func (m *fakeJSMsg) Data() []byte         { return m.data }
+func (m *fakeJSMsg) Headers() nats.Header { return m.headers }
+func (m *fakeJSMsg) Ack() error           { m.acked = true; return nil }
+func (m *fakeJSMsg) Term() error          { m.termed = true; return nil }
+func (m *fakeJSMsg) NakWithDelay(d time.Duration) error {
+	m.naked = true
+	m.nakDelay = d
+	return nil
+}
 func (m *fakeJSMsg) Metadata() (*jetstream.MsgMetadata, error) {
 	return &jetstream.MsgMetadata{NumDelivered: m.deliveries}, nil
 }
@@ -188,14 +241,14 @@ func (f *failingHandler) HandleSmithOnboarded(context.Context, string, domain.Sm
 	return f.err
 }
 
-func TestPullConsumerProcessMessageAckNakAndDLQ(t *testing.T) {
+func TestPullConsumerProcessMessageAckNakDLQAndDLQFailure(t *testing.T) {
 	fakeJS := &fakeJSPublisher{}
 	pub := &Publisher{js: fakeJS, commissionsStream: "FORGE_COMMISSIONS", dlqStream: "FORGE_DLQ"}
 	spy := &spyEventHandler{}
-	cons := NewPullConsumer(nil, ConsumerConfig{Stream: "FORGE_SMITHS", Durable: "d", MaxDeliver: 3, NakDelay: time.Second}, spy, pub, nil)
+	cons := NewPullConsumer(nil, ConsumerConfig{Stream: "FORGE_SMITHS", Durable: "d"}, spy, pub, nil)
 
 	validPayload, _ := proto.Marshal(&smithsv1.SmithOnboarded{
-		Metadata: &commonv1.EventMetadata{EventId: uuid.NewString(), EventType: "forge.smiths.v1.onboarded"},
+		Metadata:   &commonv1.EventMetadata{EventId: uuid.NewString(), EventType: "forge.smiths.v1.onboarded"},
 		IdentityId: uuid.NewString(), DisplayName: "Elrond",
 	})
 
@@ -214,11 +267,11 @@ func TestPullConsumerProcessMessageAckNakAndDLQ(t *testing.T) {
 	}
 
 	// 3. Transient handler error below maxDeliver -> NakWithDelay
-	failCons := NewPullConsumer(nil, ConsumerConfig{Stream: "FORGE_SMITHS", Durable: "d", MaxDeliver: 3, NakDelay: time.Second}, &failingHandler{err: context.DeadlineExceeded}, pub, nil)
+	failCons := NewPullConsumer(nil, ConsumerConfig{Stream: "FORGE_SMITHS", Durable: "d", MaxDeliver: 3, NakDelay: 500 * time.Millisecond}, &failingHandler{err: context.DeadlineExceeded}, pub, nil)
 	m3 := &fakeJSMsg{subject: "forge.smiths.v1.onboarded", data: validPayload, headers: nats.Header{}, deliveries: 1}
 	failCons.processMessage(context.Background(), m3)
-	if !m3.naked {
-		t.Fatal("expected NakWithDelay on transient error")
+	if !m3.naked || m3.termed || m3.nakDelay != 500*time.Millisecond {
+		t.Fatalf("expected NakWithDelay(500ms) on transient error, got naked=%v termed=%v delay=%v", m3.naked, m3.termed, m3.nakDelay)
 	}
 
 	// 4. Handler error at maxDeliver -> DLQ + Term
@@ -228,7 +281,21 @@ func TestPullConsumerProcessMessageAckNakAndDLQ(t *testing.T) {
 		t.Fatalf("expected Term + DLQ on maxDeliver, termed=%v dlq=%d", m4.termed, len(fakeJS.msgs))
 	}
 
-	// 5. Decode errors across all subjects + unknown subject + missing metadata
+	// 5. DLQ publish failure -> MUST call NakWithDelay and MUST NOT call Term (both decode_error & max_deliver_exceeded)
+	fakeJS.err = errors.New("dlq unavailable")
+	m5 := &fakeJSMsg{subject: "forge.smiths.v1.onboarded", data: []byte{0xff, 0xff}, headers: nats.Header{}, deliveries: 1}
+	failCons.processMessage(context.Background(), m5)
+	if m5.termed || !m5.naked || m5.nakDelay != 500*time.Millisecond {
+		t.Fatalf("expected NakWithDelay and NOT Term on decode DLQ failure, termed=%v naked=%v delay=%v", m5.termed, m5.naked, m5.nakDelay)
+	}
+	m6 := &fakeJSMsg{subject: "forge.smiths.v1.onboarded", data: validPayload, headers: nats.Header{}, deliveries: 3}
+	failCons.processMessage(context.Background(), m6)
+	if m6.termed || !m6.naked {
+		t.Fatalf("expected NakWithDelay and NOT Term on max_deliver DLQ failure, termed=%v naked=%v", m6.termed, m6.naked)
+	}
+	fakeJS.err = nil
+
+	// 6. Decode errors across all subjects + unknown subject + missing metadata
 	for _, subj := range []string{
 		"forge.smiths.v1.profile_updated",
 		"forge.smiths.v1.availability_changed",
@@ -250,4 +317,144 @@ func TestPullConsumerProcessMessageAckNakAndDLQ(t *testing.T) {
 		t.Fatal("expected zero time for nil metadata")
 	}
 	_ = NewPublisher(nil, "FORGE_COMMISSIONS", "FORGE_DLQ")
+}
+
+// Fake JetStream interfaces for testing Run(ctx), ensureConsumer, and EnsureStreams.
+
+type fakeConsumeContext struct {
+	jetstream.ConsumeContext
+	closedCh chan struct{}
+	drained  atomic.Bool
+}
+
+func (c *fakeConsumeContext) Closed() <-chan struct{} { return c.closedCh }
+func (c *fakeConsumeContext) Drain()                  { c.drained.Store(true) }
+
+type fakeConsumer struct {
+	jetstream.Consumer
+	consumeCalls atomic.Int32
+	failFirst    bool
+	contexts     []*fakeConsumeContext
+	onConsume    func(attempt int32, handler jetstream.MessageHandler)
+}
+
+func (c *fakeConsumer) Consume(handler jetstream.MessageHandler, _ ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	n := c.consumeCalls.Add(1)
+	if c.failFirst && n == 1 {
+		return nil, errors.New("transient consume error")
+	}
+	cc := &fakeConsumeContext{closedCh: make(chan struct{})}
+	c.contexts = append(c.contexts, cc)
+	if c.onConsume != nil {
+		c.onConsume(n, handler)
+	}
+	return cc, nil
+}
+
+type fakeStream struct {
+	jetstream.Stream
+	lastCfg  jetstream.ConsumerConfig
+	consumer *fakeConsumer
+}
+
+func (s *fakeStream) CreateOrUpdateConsumer(_ context.Context, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	s.lastCfg = cfg
+	return s.consumer, nil
+}
+
+type fakeJetStream struct {
+	jetstream.JetStream
+	streamCalls   atomic.Int32
+	failStream1st bool
+	stream        *fakeStream
+	createErrOn   int
+	createCalls   int
+}
+
+func (j *fakeJetStream) Stream(context.Context, string) (jetstream.Stream, error) {
+	n := j.streamCalls.Add(1)
+	if j.failStream1st && n == 1 {
+		return nil, errors.New("stream not yet created")
+	}
+	return j.stream, nil
+}
+
+func (j *fakeJetStream) CreateOrUpdateStream(_ context.Context, _ jetstream.StreamConfig) (jetstream.Stream, error) {
+	j.createCalls++
+	if j.createErrOn > 0 && j.createCalls == j.createErrOn {
+		return nil, errors.New("stream create error")
+	}
+	return j.stream, nil
+}
+
+func TestPullConsumerRunReconnectDrainAndEnsureStreams(t *testing.T) {
+	reconnected := make(chan struct{})
+	fc := &fakeConsumer{failFirst: true}
+	fs := &fakeStream{consumer: fc}
+	fjs := &fakeJetStream{failStream1st: true, stream: fs}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	fc.onConsume = func(attempt int32, _ jetstream.MessageHandler) {
+		switch attempt {
+		case 2:
+			// Simulate unexpected closure on first active Consume -> triggers reconnect!
+			close(fc.contexts[0].closedCh)
+		case 3:
+			// Reconnected cleanly! Signal test to cancel ctx and verify Drain().
+			close(reconnected)
+		}
+	}
+
+	cons := NewPullConsumer(fjs, ConsumerConfig{
+		Stream:        "FORGE_SMITHS",
+		Durable:       "commissions-smiths",
+		FilterSubject: "forge.smiths.v1.>",
+		MaxDeliver:    5,
+		NakDelay:      10 * time.Millisecond,
+	}, &spyEventHandler{}, nil, nil)
+	cons.retryDelay = 5 * time.Millisecond
+
+	done := make(chan struct{})
+	go func() {
+		cons.Run(ctx)
+		close(done)
+	}()
+
+	select {
+	case <-reconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for PullConsumer reconnect after cc.Closed()")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for PullConsumer.Run to exit on ctx cancel")
+	}
+
+	// Verify MaxDeliver retry cushion (+3) and cc.Drain() called on shutdown
+	if fs.lastCfg.MaxDeliver != 8 {
+		t.Fatalf("expected JetStream MaxDeliver=8 (5+3), got %d", fs.lastCfg.MaxDeliver)
+	}
+	if len(fc.contexts) < 2 || !fc.contexts[len(fc.contexts)-1].drained.Load() {
+		t.Fatalf("expected cc.Drain() to be called on shutdown, contexts=%d", len(fc.contexts))
+	}
+
+	// EnsureStreams happy & error branches
+	if err := EnsureStreams(context.Background(), fjs, "FORGE_COMMISSIONS", "FORGE_DLQ"); err != nil {
+		t.Fatalf("EnsureStreams ok: %v", err)
+	}
+	fjs.createCalls = 0
+	fjs.createErrOn = 1
+	if err := EnsureStreams(context.Background(), fjs, "FORGE_COMMISSIONS", "FORGE_DLQ"); err == nil {
+		t.Fatal("expected error on commissions stream creation failure")
+	}
+	fjs.createCalls = 0
+	fjs.createErrOn = 2
+	if err := EnsureStreams(context.Background(), fjs, "FORGE_COMMISSIONS", "FORGE_DLQ"); err == nil {
+		t.Fatal("expected error on DLQ stream creation failure")
+	}
 }

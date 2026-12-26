@@ -17,36 +17,19 @@ var validSamplers = map[string]struct{}{
 }
 
 func validate(cfg Config) error {
-	if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
-		return fmt.Errorf("server.port must be between 1 and 65535, got %d", cfg.Server.Port)
+	if err := validateServer(cfg.Server); err != nil {
+		return err
 	}
-	if cfg.Database.ExplicitURL == "" {
-		if cfg.Database.Host == "" || cfg.Database.Name == "" || cfg.Database.User == "" {
-			return errors.New("database.host, database.name, and database.user are required when DATABASE_URL is unset")
-		}
-		if cfg.Database.Port < 1 || cfg.Database.Port > 65535 {
-			return fmt.Errorf("database.port must be between 1 and 65535, got %d", cfg.Database.Port)
-		}
-		if cfg.Database.Password == "" {
-			return errors.New("database password is required (set DATABASE_PASSWORD_FILE, DATABASE_PASSWORD, or DATABASE_URL)")
-		}
+	if err := validateDatabase(cfg.Database); err != nil {
+		return err
 	}
-	if cfg.Database.MaxConnections <= 0 {
-		return fmt.Errorf("database.max_connections must be > 0, got %d", cfg.Database.MaxConnections)
+	if err := validateNATS(cfg.NATS); err != nil {
+		return err
 	}
-	if strings.TrimSpace(cfg.NATS.URL) == "" {
-		return errors.New("nats.url is required")
+	if err := validateOutbox(cfg.Outbox); err != nil {
+		return err
 	}
-	if cfg.NATS.CommissionsStream == "" || cfg.NATS.SmithsStream == "" || cfg.NATS.MaterialsStream == "" || cfg.NATS.DLQStream == "" {
-		return errors.New("all NATS stream names are required")
-	}
-	if cfg.NATS.MaxDeliver <= 0 {
-		return fmt.Errorf("nats.max_deliver must be > 0, got %d", cfg.NATS.MaxDeliver)
-	}
-	if cfg.Outbox.BatchSize <= 0 || cfg.Outbox.PollInterval.Std() <= 0 {
-		return errors.New("outbox.batch_size and outbox.poll_interval must be > 0")
-	}
-	if err := validateHTTPURL("auth.jwks_url", cfg.Auth.JWKSURL); err != nil {
+	if err := validateAuth(cfg.Auth); err != nil {
 		return err
 	}
 	if strings.TrimSpace(cfg.MaterialsGRPC.Address) == "" {
@@ -55,7 +38,110 @@ func validate(cfg Config) error {
 	if cfg.MaterialsGRPC.Timeout.Std() <= 0 {
 		return errors.New("materials_grpc.timeout must be > 0")
 	}
+	if _, err := cfg.Logging.SlogLevel(); err != nil {
+		return err
+	}
 	return validateObservability(cfg.Observability)
+}
+
+func validateServer(s ServerConfig) error {
+	if s.Port < 1 || s.Port > 65535 {
+		return fmt.Errorf("server.port must be between 1 and 65535, got %d", s.Port)
+	}
+	if s.ReadHeaderTimeout.Std() <= 0 {
+		return errors.New("server.read_header_timeout must be > 0")
+	}
+	if s.ReadTimeout.Std() <= 0 {
+		return errors.New("server.read_timeout must be > 0")
+	}
+	if s.WriteTimeout.Std() <= 0 {
+		return errors.New("server.write_timeout must be > 0")
+	}
+	if s.IdleTimeout.Std() <= 0 {
+		return errors.New("server.idle_timeout must be > 0")
+	}
+	if s.ShutdownTimeout.Std() <= 0 {
+		return errors.New("server.shutdown_timeout must be > 0")
+	}
+	return nil
+}
+
+func validateDatabase(d DatabaseConfig) error {
+	if d.ExplicitURL == "" {
+		if d.Host == "" || d.Name == "" || d.User == "" {
+			return errors.New("database.host, database.name, and database.user are required when DATABASE_URL is unset")
+		}
+		if d.Port < 1 || d.Port > 65535 {
+			return fmt.Errorf("database.port must be between 1 and 65535, got %d", d.Port)
+		}
+		if d.Password == "" {
+			return errors.New("database password is required (set DATABASE_PASSWORD_FILE, DATABASE_PASSWORD, or DATABASE_URL)")
+		}
+	}
+	if d.MaxConnections <= 0 {
+		return fmt.Errorf("database.max_connections must be > 0, got %d", d.MaxConnections)
+	}
+	return nil
+}
+
+func validateNATS(n NATSConfig) error {
+	if strings.TrimSpace(n.URL) == "" {
+		return errors.New("nats.url is required")
+	}
+	if n.CommissionsStream == "" || n.SmithsStream == "" || n.MaterialsStream == "" || n.DLQStream == "" {
+		return errors.New("all NATS stream names are required")
+	}
+	if strings.TrimSpace(n.SmithsConsumer) == "" || strings.TrimSpace(n.MaterialsConsumer) == "" {
+		return errors.New("nats.smiths_consumer and nats.materials_consumer are required")
+	}
+	if n.MaxDeliver <= 0 {
+		return fmt.Errorf("nats.max_deliver must be > 0, got %d", n.MaxDeliver)
+	}
+	if n.NakDelay.Std() <= 0 {
+		return errors.New("nats.nak_delay must be > 0")
+	}
+	return nil
+}
+
+func validateOutbox(o OutboxConfig) error {
+	if o.BatchSize <= 0 || o.PollInterval.Std() <= 0 {
+		return errors.New("outbox.batch_size and outbox.poll_interval must be > 0")
+	}
+	if o.PublishTimeout.Std() <= 0 {
+		return errors.New("outbox.publish_timeout must be > 0")
+	}
+	if o.BaseBackoff.Std() <= 0 || o.MaxBackoff.Std() <= 0 {
+		return errors.New("outbox.base_backoff and outbox.max_backoff must be > 0")
+	}
+	if o.MaxBackoff.Std() < o.BaseBackoff.Std() {
+		return errors.New("outbox.max_backoff must be >= outbox.base_backoff")
+	}
+	return nil
+}
+
+func validateAuth(a AuthConfig) error {
+	if err := validateHTTPURL("auth.jwks_url", a.JWKSURL); err != nil {
+		return err
+	}
+	if a.JWKSCacheTTL.Std() <= 0 {
+		return errors.New("auth.jwks_cache_ttl must be > 0")
+	}
+	if a.JWKSMinRefreshInterval.Std() <= 0 {
+		return errors.New("auth.jwks_min_refresh_interval must be > 0")
+	}
+	if a.JWKSHTTPTimeout.Std() <= 0 {
+		return errors.New("auth.jwks_http_timeout must be > 0")
+	}
+	if strings.TrimSpace(a.Issuer) == "" {
+		return errors.New("auth.issuer is required")
+	}
+	if strings.TrimSpace(a.Audience) == "" {
+		return errors.New("auth.audience is required")
+	}
+	if a.JWTLeeway.Std() < 0 {
+		return errors.New("auth.jwt_leeway must be >= 0")
+	}
+	return nil
 }
 
 func validateObservability(obs ObservabilityConfig) error {
