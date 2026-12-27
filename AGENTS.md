@@ -8,7 +8,7 @@ Follow the shared engineering playbook and accepted ADRs in `../rivendell-forge-
   - Emitted events: `../rivendell-forge-docs/proto/forge/commissions/v1/events.proto`
   - Internal gRPC client: `../rivendell-forge-docs/proto/forge/materials/v1/service.proto`
   - Consumed events: `../rivendell-forge-docs/proto/forge/smiths/v1/events.proto` & `../rivendell-forge-docs/proto/forge/materials/v1/events.proto`
-- ADRs: `../rivendell-forge-docs/docs/adr/` (especially ADR 0003, ADR 0004, ADR 0005, ADR 0006, ADR 0008, ADR 0011, ADR 0012)
+- ADRs: `../rivendell-forge-docs/adr/` (especially ADR 0003, ADR 0004, ADR 0005, ADR 0006, ADR 0008, ADR 0011, ADR 0012)
 
 ## Module Layout
 

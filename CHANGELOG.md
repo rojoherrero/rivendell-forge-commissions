@@ -1,12 +1,24 @@
-# Work Log — `rivendell-forge-commissions`
+# Changelog — `rivendell-forge-commissions`
 
-Chronological record of completed slices, refactors, verification results, and metrics for the Commissions Service (Go).
+Reverse-chronological record of completed slices, refactors, verification results, and metrics for the Commissions Service (Go).
 
 ---
 
-## 2026-12-20 — Repository Bootstrap & Slice 7 Planning Docs
+## 2026-12-26 — Slice 10 Wave 2 Complete: Backend Hardening, Concurrency Safety, ADR 0011 Parity & ≥ 85% Coverage
 
-- Cloned SHA-256 repository `rivendell-forge-commissions` and added initial engineering guidelines (`AGENTS.md`), architecture overview (`README.md`), `.gitignore`, and file-level implementation plan (`dev/slice-8-commissions-plan.md`) ahead of Wave 0 contract freeze.
+### Summary of Changes
+- **Lifecycle & Shutdown (H4):** Separated `bgCtx` for outbox relay and NATS pull consumers in `cmd/commissions/main.go`, draining `httpServer.Shutdown(shutCtx)` first (logging errors) before cancelling background workers; added `server.read_header_timeout: 5s` to config and `stdhttp.Server`.
+- **NATS PullConsumer Reliability (`internal/adapter/nats/consumer.go`):** Switched failed `PublishDLQ` handling from `Term()` to `NakWithDelay`, added a `MaxDeliver + 3` JetStream retry cushion for transient DLQ publish failures, and updated `Run` to `cc.Drain()` on shutdown and reconnect when `cc.Closed()` fires.
+- **DB Reads, `FOR UPDATE` Locking & N+1 Elimination:** Added `sqlc` queries `GetCommissionByIDForUpdate`, `GetCommissionByReservationIDForUpdate`, `ListCommissionMaterialsByCommissionIDs`, and `ListSmithProjectionsByIDs`; injected read-only repo ports into `CommissionService` (eliminating write-TX overhead on reads); batched `ListCommissions` materials and smith projections (`ANY($1::uuid[])`); switched all mutating transactions and `EventSyncService` to `FOR UPDATE`; used `context.WithoutCancel(ctx)` + `5s` timeout on compensating `ReleaseReservation`; closed patron cancel TOCTOU; added explicit reconciliation `ERROR` logs when DB commit fails after `ConsumeReservation` / `ReleaseReservation` RPCs.
+- **HTTP, OTel & ADR 0011 Parity:** Logged 500s via `*Server.writeDomainError`; redacted raw errors on `/readyz`; rejected trailing JSON tokens in request decoders; mirrored `identity` OTel route cardinality (`span.SetName(pattern)`, `http.route`, `forge.request_id`); standardized config to `database.ssl_mode`, `auth.issuer`/`audience`, `PORT` (with `SERVER_PORT` fallback), `DATABASE_SSL_MODE`, redacted `Config.String()`, `LoggingConfig.SlogLevel()`, and complete `validate.go` bounds checks.
+- **Low-Severity Cleanups & Coverage Tooling:** Added JWKS `refreshMu` single-flight + `io.LimitReader`; switched string bounds to `utf8.RuneCountInString` and added `int64` overflow checks; introduced sealed `domain.DomainEvent` on `OutboxWriter`/`EncodeEvent`; pruned unused `internal/gen/proto/forge/identity/v1/`; wired shared `../rivendell-forge-docs/scripts/go-cover-html` into `Makefile`.
+
+### Verification & Metrics
+- **Vet & Unit Tests:** `make vet` clean; `make test` (`-race`) green across all packages.
+- **Coverage (`make coverage`):** **87.0%** whole-repo statements (`1727/1986`, up from `80.1%`, target ≥ 85.0%), generating both `coverage/index.html` + per-file source pages and updating `README.md` badge.
+- **SOLID & LOC:** Max hand-written non-test `.go` file **286 LOC** (≤ 350 LOC); zero infra/OTel imports in `internal/domain/` or `internal/app/`.
+- **Integration (`make test-integration`):** PASS against ephemeral `infra/compose.test.yml` (`internal/integration` `1.212s`).
+- **OCI Image (`make build-image`):** `localhost/rivendell-forge-commissions:local` built cleanly.
 
 ---
 
@@ -29,21 +41,8 @@ Chronological record of completed slices, refactors, verification results, and m
 - **Container Image (`make build-image`):** `26.4 MB` rootless distroless OCI image.
 - **Full-Stack Live E2E & Observability:** Verified live against `http://localhost:8080` and Grafana LGTM (`:3000`): 7-span unified Tempo waterfalls spanning `rivendell-forge-gateway` → `rivendell-forge-commissions` (HTTP + `otelgrpc`) → `rivendell-forge-materials` (Swift `:9093` `GRPCTracingInterceptor` + outbox) → NATS JetStream → `commissions` consumer; correlated Loki OTLP logs & JSONL `trace_id`/`span_id`; zero `/healthz`/`/readyz` spans; `0400` `secrets_commissions` isolation; clean default no-op mode.
 
-
 ---
 
-## 2026-12-26 — Slice 10 Wave 2 Complete: Backend Hardening, Concurrency Safety, ADR 0011 Parity & ≥ 85% Coverage
+## 2026-12-20 — Repository Bootstrap & Slice 7 Planning Docs
 
-### Summary of Changes
-- **Lifecycle & Shutdown (H4):** Separated `bgCtx` for outbox relay and NATS pull consumers in `cmd/commissions/main.go`, draining `httpServer.Shutdown(shutCtx)` first (logging errors) before cancelling background workers; added `server.read_header_timeout: 5s` to config and `stdhttp.Server`.
-- **NATS PullConsumer Reliability (`internal/adapter/nats/consumer.go`):** Switched failed `PublishDLQ` handling from `Term()` to `NakWithDelay`, added a `MaxDeliver + 3` JetStream retry cushion for transient DLQ publish failures, and updated `Run` to `cc.Drain()` on shutdown and reconnect when `cc.Closed()` fires.
-- **DB Reads, `FOR UPDATE` Locking & N+1 Elimination:** Added `sqlc` queries `GetCommissionByIDForUpdate`, `GetCommissionByReservationIDForUpdate`, `ListCommissionMaterialsByCommissionIDs`, and `ListSmithProjectionsByIDs`; injected read-only repo ports into `CommissionService` (eliminating write-TX overhead on reads); batched `ListCommissions` materials and smith projections (`ANY($1::uuid[])`); switched all mutating transactions and `EventSyncService` to `FOR UPDATE`; used `context.WithoutCancel(ctx)` + `5s` timeout on compensating `ReleaseReservation`; closed patron cancel TOCTOU; added explicit reconciliation `ERROR` logs when DB commit fails after `ConsumeReservation` / `ReleaseReservation` RPCs.
-- **HTTP, OTel & ADR 0011 Parity:** Logged 500s via `*Server.writeDomainError`; redacted raw errors on `/readyz`; rejected trailing JSON tokens in request decoders; mirrored `identity` OTel route cardinality (`span.SetName(pattern)`, `http.route`, `forge.request_id`); standardized config to `database.ssl_mode`, `auth.issuer`/`audience`, `PORT` (with `SERVER_PORT` fallback), `DATABASE_SSL_MODE`, redacted `Config.String()`, `LoggingConfig.SlogLevel()`, and complete `validate.go` bounds checks.
-- **Low-Severity Cleanups & Coverage Tooling:** Added JWKS `refreshMu` single-flight + `io.LimitReader`; switched string bounds to `utf8.RuneCountInString` and added `int64` overflow checks; introduced sealed `domain.DomainEvent` on `OutboxWriter`/`EncodeEvent`; pruned unused `internal/gen/proto/forge/identity/v1/`; wired shared `../rivendell-forge-docs/scripts/go-cover-html` into `Makefile`.
-
-### Verification & Metrics
-- **Vet & Unit Tests:** `make vet` clean; `make test` (`-race`) green across all packages.
-- **Coverage (`make coverage`):** **87.0%** whole-repo statements (`1727/1986`, up from `80.1%`, target ≥ 85.0%), generating both `coverage/index.html` + per-file source pages and updating `README.md` badge.
-- **SOLID & LOC:** Max hand-written non-test `.go` file **286 LOC** (≤ 350 LOC); zero infra/OTel imports in `internal/domain/` or `internal/app/`.
-- **Integration (`make test-integration`):** PASS against ephemeral `infra/compose.test.yml` (`internal/integration` `1.212s`).
-- **OCI Image (`make build-image`):** `localhost/rivendell-forge-commissions:local` built cleanly.
+- Cloned SHA-256 repository `rivendell-forge-commissions` and added initial engineering guidelines (`AGENTS.md`), architecture overview (`README.md`), `.gitignore`, and file-level implementation plan (`dev/slice-8-commissions-plan.md`) ahead of Wave 0 contract freeze.
