@@ -1,0 +1,5 @@
+unleash:
+  output: mutants/gremlins-report.json
+  output-statuses: l
+  threshold:
+    efficacy: 85

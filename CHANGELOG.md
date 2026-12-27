@@ -4,6 +4,26 @@ Reverse-chronological record of completed slices, refactors, verification result
 
 ---
 
+## 2026-12-27 — Slice 11 Wave 2 Complete: Go Mutation Testing (`gremlins`, 97.7% Efficacy)
+
+### Summary of Changes
+- **Mutation Testing Tooling (`.gremlins.yaml`, `Makefile`):** Wired host-native `gremlins` (`v0.10.2`) with `threshold.efficacy: 85` and JSON report output (`mutants/gremlins-report.json`) scoped to `./internal/domain/...`, `./internal/app/...`, `./internal/adapter/auth/...`, and `./internal/config/...`. Added `make mutants` (enforcing `>= 85%` efficacy and updating the `README.md` `![Mutation]` badge via `../rivendell-forge-docs/scripts/update-mutation-badge.sh`) and `make mutants-diff` (`--diff $(DIFF_BASE)` with `--fail-on timed-out,errored,flaky`).
+- **Ignore Hygiene:** Added `mutants/` to `.gitignore` and `mutants` + `.gremlins.yaml` to `.containerignore`.
+- **Targeted Unit Tests (`78.06% → 97.72%` efficacy):**
+  - `internal/domain/domain_test.go`: exact `math.MaxInt64` material-quantity sum boundary (`100%` domain efficacy).
+  - `internal/adapter/auth/jwks_bounds_test.go`: `NewJWKSVerifier` zero/negative/1ns defaults, exact `CacheTTL` and `MinRefreshInterval` nanosecond boundaries, non-forced cache hit vs empty-key refetch, and isolated malformed JWK filter branches (`kty`, `crv`, empty `x`, short key).
+  - `internal/app/{commission_mutation_test,event_sync_test,fakes_test}.go`: pagination `Limit`/`Offset` clamping, zero/mixed smith batch hydration, non-empty material overrides, exact `QuotedAmount=0` & custom `QuotedCurrency`, `AlreadyExisted` compensating-release guard, zero-material start/cancel paths, `canWorkCommission` RBAC matrix, exact `2000`/`500` rune boundaries, and `EventSyncService` idempotency/error/guard coverage.
+  - `internal/config/config_boundary_test.go`: exact port (`1`/`65535`), `MaxBackoff==BaseBackoff`, `JWTLeeway=0`, `SamplerArg` (`0.0`/`1.0`), per-stream/consumer NATS checks, `parsePositiveInt` boundary, whitespace `CONFIG_FILE`, empty `SSLMode` DSN, and unredacted empty `ExplicitURL`.
+
+### Verification & Metrics
+- **Vet & Unit Tests:** `make vet` clean; `make test` (`-race`) green across all packages.
+- **Coverage (`make coverage`):** **87.6%** whole-repo statements (`1740/1986`, up from `87.0%`).
+- **Mutation Testing (`make mutants`):** **97.7%** efficacy (`343/351` killed, `8` equivalent survivors, `0` timeouts, `100.0%` mutator coverage) in `~19s`; `make mutants-diff` clean.
+- **SOLID & LOC:** Every hand-written file (production and test) `<= 334` LOC.
+- **Integration (`make test-integration`) & OCI (`make build-image`):** Both green.
+
+---
+
 ## 2026-12-26 — Slice 10 Wave 2 Complete: Backend Hardening, Concurrency Safety, ADR 0011 Parity & ≥ 85% Coverage
 
 ### Summary of Changes

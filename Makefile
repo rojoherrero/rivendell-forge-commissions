@@ -1,11 +1,16 @@
 PROTO_SRC := ../rivendell-forge-docs/proto
 BADGE_SCRIPT := ../rivendell-forge-docs/scripts/update-coverage-badge.sh
+MUTATION_BADGE_SCRIPT := ../rivendell-forge-docs/scripts/update-mutation-badge.sh
 GO_COVER_HTML := ../rivendell-forge-docs/scripts/go-cover-html
 TEST_INFRA := ../rivendell-forge-docs/infra/run-with-test-infra.sh
+GREMLINS := $(shell command -v gremlins 2>/dev/null || echo "$(shell go env GOPATH)/bin/gremlins")
+MUTATION_PKGS := ./internal/domain/... ./internal/app/... ./internal/adapter/auth/... ./internal/config/...
+MUTATION_MIN_SCORE ?= 85
+DIFF_BASE ?= origin/main
 TEST_DATABASE_URL ?= postgres://commissions_user:commissions_dev_pass@127.0.0.1:5433/rivendell_forge?sslmode=disable
 TEST_NATS_URL ?= nats://127.0.0.1:4223
 
-.PHONY: gen-proto gen-sqlc vet test test-integration coverage build-image
+.PHONY: gen-proto gen-sqlc vet test test-integration coverage mutants mutants-diff build-image
 
 gen-proto:
 	podman run --rm --network=host \
@@ -39,6 +44,22 @@ coverage:
 	@test -x $(BADGE_SCRIPT) && $(BADGE_SCRIPT) README.md --from-go coverage/coverage.out || true
 	@echo ""
 	@echo "Coverage reports written to coverage/index.html and coverage/coverage.out"
+
+mutants:
+	@test -x "$(GREMLINS)" || { echo "gremlins not found. Install: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.2" >&2; exit 1; }
+	@mkdir -p mutants
+	"$(GREMLINS)" unleash $(MUTATION_PKGS)
+	$(MUTATION_BADGE_SCRIPT) README.md --from-gremlins mutants/gremlins-report.json --min-score $(MUTATION_MIN_SCORE)
+	@echo "Mutation report: mutants/gremlins-report.json"
+
+mutants-diff:
+	@test -x "$(GREMLINS)" || { echo "gremlins not found. Install: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.2" >&2; exit 1; }
+	@rc=0; "$(GREMLINS)" unleash --diff $(DIFF_BASE) --fail-on timed-out,errored,flaky $(MUTATION_PKGS) || rc=$$?; \
+	if [ "$$rc" -eq 20 ]; then \
+		echo "No scoped Go files changed relative to $(DIFF_BASE); skipping mutants-diff."; \
+		exit 0; \
+	fi; \
+	exit "$$rc"
 
 build-image:
 	podman build --network=host -t rivendell-forge-commissions:local -f Containerfile .

@@ -18,8 +18,11 @@ type fakeRepos struct {
 	smiths                map[uuid.UUID]domain.SmithProjection
 	processed             map[uuid.UUID]bool
 	outbox                []domain.DomainEvent
+	failCreate            bool
 	failUpdate            bool
 	failOutbox            bool
+	failMarkProcessed     bool
+	lastListFilter        domain.CommissionFilter
 	onGetByIDForUpdate    func(c domain.Commission) domain.Commission
 	getByIDForUpdateCalls int
 	getByResForUpdCalls   int
@@ -37,6 +40,9 @@ func newFakeRepos() *fakeRepos {
 }
 
 func (f *fakeRepos) Create(_ context.Context, c domain.Commission) error {
+	if f.failCreate {
+		return errors.New("db create failed")
+	}
 	f.commissions[c.ID] = c
 	return nil
 }
@@ -76,6 +82,7 @@ func (f *fakeRepos) GetByReservationIDForUpdate(ctx context.Context, resID uuid.
 }
 
 func (f *fakeRepos) List(_ context.Context, filter domain.CommissionFilter) ([]domain.Commission, int, error) {
+	f.lastListFilter = filter
 	var out []domain.Commission
 	for _, c := range f.commissions {
 		if filter.PatronID != nil && c.PatronID != *filter.PatronID {
@@ -185,6 +192,9 @@ func (a fakeSmithAdapter) List(_ context.Context, f domain.SmithProjectionFilter
 }
 
 func (f *fakeRepos) MarkProcessed(_ context.Context, eventID uuid.UUID, _ string) (bool, error) {
+	if f.failMarkProcessed {
+		return false, errors.New("mark processed failed")
+	}
 	if f.processed[eventID] {
 		return false, nil
 	}
@@ -211,20 +221,24 @@ func (f *fakeRepos) WithinTx(ctx context.Context, fn func(context.Context, TxRep
 }
 
 type fakeMaterialsClient struct {
-	reserveKeys       []string
-	consumedIDs       []uuid.UUID
-	releasedIDs       []uuid.UUID
-	reserveErr        error
-	consumeErr        error
-	checkResp         MaterialsAvailabilityResult
-	checkCalled       int
-	releaseErr        error
-	lastReleaseCtxErr error
-	onReserve         func()
+	reserveKeys           []string
+	consumedIDs           []uuid.UUID
+	releasedIDs           []uuid.UUID
+	lastReleaseReason     string
+	lastCheckMaterials    []domain.MaterialRequirement
+	reserveAlreadyExisted bool
+	reserveErr            error
+	consumeErr            error
+	checkResp             MaterialsAvailabilityResult
+	checkCalled           int
+	releaseErr            error
+	lastReleaseCtxErr     error
+	onReserve             func()
 }
 
-func (m *fakeMaterialsClient) CheckAvailability(_ context.Context, _ []domain.MaterialRequirement) (MaterialsAvailabilityResult, error) {
+func (m *fakeMaterialsClient) CheckAvailability(_ context.Context, items []domain.MaterialRequirement) (MaterialsAvailabilityResult, error) {
 	m.checkCalled++
+	m.lastCheckMaterials = items
 	return m.checkResp, nil
 }
 
@@ -240,6 +254,7 @@ func (m *fakeMaterialsClient) ReserveMaterials(_ context.Context, key string, _ 
 		ReservationID:  uuid.New(),
 		ReservationKey: key,
 		Status:         domain.ReservationReserved,
+		AlreadyExisted: m.reserveAlreadyExisted,
 	}, nil
 }
 
@@ -251,8 +266,9 @@ func (m *fakeMaterialsClient) ConsumeReservation(_ context.Context, id uuid.UUID
 	return nil
 }
 
-func (m *fakeMaterialsClient) ReleaseReservation(ctx context.Context, id uuid.UUID, _ string) error {
+func (m *fakeMaterialsClient) ReleaseReservation(ctx context.Context, id uuid.UUID, reason string) error {
 	m.lastReleaseCtxErr = ctx.Err()
+	m.lastReleaseReason = reason
 	m.releasedIDs = append(m.releasedIDs, id)
 	return m.releaseErr
 }

@@ -4,7 +4,9 @@
 Containerfile
 bin
 coverage
+mutants
 plan
+.gremlins.yaml
 *.exe
 *.test
 **/*.out

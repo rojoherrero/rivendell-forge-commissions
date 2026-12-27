@@ -65,6 +65,14 @@ func TestNewCommissionValidationAndDefaults(t *testing.T) {
 	}); !errors.Is(err, ErrValidation) {
 		t.Fatal("expected validation error for int64 quantity overflow")
 	}
+	// Exact math.MaxInt64 sum succeeds (overflow boundary: > vs >=)
+	maxMerged, err := NormalizeMaterialRequirements([]MaterialRequirement{
+		{MaterialID: matID, Quantity: math.MaxInt64 - 1},
+		{MaterialID: matID, Quantity: 1},
+	})
+	if err != nil || len(maxMerged) != 1 || maxMerged[0].Quantity != math.MaxInt64 {
+		t.Fatalf("expected exact math.MaxInt64 sum to succeed, got %+v err=%v", maxMerged, err)
+	}
 
 	// UTF-8 rune count validation: 200 multi-byte runes allowed, 201 rejected; 2000 allowed, 2001 rejected.
 	if _, err := NewCommission(uuid.New(), uuid.New(), uuid.New(), strings.Repeat("é", 200), strings.Repeat("剑", 2000), CategoryBlades, PriorityStandard, nil, now); err != nil {
