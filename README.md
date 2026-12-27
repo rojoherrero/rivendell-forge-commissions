@@ -1,6 +1,6 @@
 # `rivendell-forge-commissions` (Go — Slice 8.1)
 
-![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white) ![Coverage](https://img.shields.io/badge/coverage-87.0%25-brightgreen) ![Interface](https://img.shields.io/badge/interface-REST%20%C2%B7%20gRPC%20%C2%B7%20NATS%20%C2%B7%20OTel-6E56CF) ![License](https://img.shields.io/badge/license-MIT-blue)
+![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white) ![Coverage](https://img.shields.io/badge/coverage-87.6%25-brightgreen) ![Mutation](https://img.shields.io/badge/mutation-97.7%25-brightgreen) ![Interface](https://img.shields.io/badge/interface-REST%20%C2%B7%20gRPC%20%C2%B7%20NATS%20%C2%B7%20OTel-6E56CF) ![License](https://img.shields.io/badge/license-MIT-blue)
 
 Patron commission intake, staff review/quoting, atomic scarce-material reservation orchestration (internal gRPC → `materials`), local smith read-model coordination (`FORGE_SMITHS`), and commission lifecycle tracking for **The Forge of Rivendell**.
 
@@ -47,6 +47,8 @@ flowchart LR
    make vet               # Go static analysis (go vet)
    make test              # Fast unit tests with race detector (in-memory fakes)
    make coverage          # Filtered Go statement coverage (coverage/index.html & coverage/coverage.out)
+   make mutants           # Scoped gremlins mutation testing (>= 85% efficacy gate, updates README badge)
+   make mutants-diff      # Run gremlins only on scoped files changed since DIFF_BASE (default: origin/main)
    make test-integration  # Vault-free & LGTM-free integration tests against ephemeral compose.test.yml
    ```
 3. Regenerate contracts / SQL:
