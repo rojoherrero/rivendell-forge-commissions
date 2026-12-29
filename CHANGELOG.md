@@ -4,6 +4,17 @@ Reverse-chronological record of completed slices, refactors, verification result
 
 ---
 
+## 2026-12-29 — Slice 21 Wave 5 Complete: Host-Native Local Run Target (`make run-local`)
+
+### Summary of Changes
+- **Local Run Target (`Makefile`):** Added `LOCAL_DATABASE_PASSWORD ?= commissions_dev_pass` and `.PHONY` target `run-local` running `DATABASE_PASSWORD="$(LOCAL_DATABASE_PASSWORD)" go run ./cmd/commissions` against `config/default.yaml` defaults (Postgres `localhost:5432`, NATS `nats://localhost:4222`, `identity` JWKS `http://localhost:8081/.well-known/jwks.json`, `materials` gRPC `localhost:9093`).
+- **Documentation (`README.md`):** Documented host-native local run workflow using `../rivendell-forge-docs/infra/up.sh --deps-only` and `make run-local`.
+
+### Verification & Metrics
+- **Checks:** `make -n run-local` expands `DATABASE_PASSWORD="commissions_dev_pass" go run ./cmd/commissions`; `make vet` clean.
+
+---
+
 ## 2026-12-27 — Slice 11 Wave 2 Complete: Go Mutation Testing (`gremlins`, 97.7% Efficacy)
 
 ### Summary of Changes

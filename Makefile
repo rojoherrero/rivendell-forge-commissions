@@ -9,8 +9,9 @@ MUTATION_MIN_SCORE ?= 85
 DIFF_BASE ?= origin/main
 TEST_DATABASE_URL ?= postgres://commissions_user:commissions_dev_pass@127.0.0.1:5433/rivendell_forge?sslmode=disable
 TEST_NATS_URL ?= nats://127.0.0.1:4223
+LOCAL_DATABASE_PASSWORD ?= commissions_dev_pass
 
-.PHONY: gen-proto gen-sqlc vet test test-integration coverage mutants mutants-diff build-image
+.PHONY: gen-proto gen-sqlc vet test test-integration coverage mutants mutants-diff build-image run-local
 
 gen-proto:
 	podman run --rm --network=host \
@@ -63,3 +64,6 @@ mutants-diff:
 
 build-image:
 	podman build --network=host -t rivendell-forge-commissions:local -f Containerfile .
+
+run-local:
+	DATABASE_PASSWORD="$(LOCAL_DATABASE_PASSWORD)" go run ./cmd/commissions

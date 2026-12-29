@@ -78,7 +78,7 @@ func TestJWKSVerifierCacheTTLThrottleAndKeyFiltering(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	v := NewJWKSVerifier(JWKSVerifierConfig{
 		JWKSURL:            srv.URL,
 		CacheTTL:           5 * time.Minute,

@@ -42,7 +42,13 @@ flowchart LR
    ./up.sh                   # default no-op observability
    ./up.sh --observability   # with persistent Grafana LGTM (Tempo + Loki on :3000)
    ```
-2. Run checks and tests natively:
+2. Run `commissions` locally on the host against local shared dependencies:
+   ```bash
+   ../rivendell-forge-docs/infra/up.sh --deps-only
+   make run-local            # runs ./cmd/commissions on :8084 using config/default.yaml
+   ```
+   Defaults in `config/default.yaml` target local Postgres (`localhost:5432`), NATS (`nats://localhost:4222`), `identity` JWKS (`http://localhost:8081/.well-known/jwks.json`), and `materials` gRPC (`localhost:9093`). Override `LOCAL_DATABASE_PASSWORD` if needed (defaults to `commissions_dev_pass`).
+3. Run checks and tests natively:
    ```bash
    make vet               # Go static analysis (go vet)
    make test              # Fast unit tests with race detector (in-memory fakes)
@@ -51,12 +57,12 @@ flowchart LR
    make mutants-diff      # Run gremlins only on scoped files changed since DIFF_BASE (default: origin/main)
    make test-integration  # Vault-free & LGTM-free integration tests against ephemeral compose.test.yml
    ```
-3. Regenerate contracts / SQL:
+4. Regenerate contracts / SQL:
    ```bash
    make gen-proto
    make gen-sqlc
    ```
-4. Build the slim non-root OCI container:
+5. Build the slim non-root OCI container:
    ```bash
    make build-image
    ```
